@@ -384,7 +384,8 @@ class UpdateChecker(private val context: Context, private val http: OkHttpClient
     enum class InstallStep { START, WAIT, REOPEN }
 
     companion object {
-        const val REPO = "Yigder/Prism"
+        // The TV fork has its own stable APK signature; never offer an upstream APK signed by another key.
+        const val REPO = "worphworph/Prism-TV"
 
         /** How long between background checks (#278: was six hours). */
         const val CHECK_EVERY_MS = 3_600_000L

@@ -2,4 +2,6 @@
 <resources>
     <string name="prism_tv_oled_mode">Tryb OLED</string>
     <string name="prism_tv_oled_info">Całkowicie czarne tło na ekranach Główny, Szukaj, Biblioteka i Ustawienia. Wygląd odtwarzacza pozostaje bez zmian.</string>
+    <string name="prism_tv_podcasts_enabled">Włącz moduł podcastów</string>
+    <string name="prism_tv_podcasts_info">Dodaje Podcasty do menu TV, w tym odkrywanie, wyszukiwanie, subskrypcje i odtwarzanie.</string>
 </resources>

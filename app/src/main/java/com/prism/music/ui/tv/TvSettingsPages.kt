@@ -177,6 +177,7 @@ fun TvSettingsPlace(nav: TvNav) {
     val scope = rememberCoroutineScope()
     val settings by c.settings.flow.collectAsState()
     val oledEnabled = rememberTvModuleEnabled(TV_OLED_MODULE)
+    val podcastsEnabled = rememberTvModuleEnabled(TV_PODCASTS_MODULE)
     val sing by TvSing.state.collectAsState()
     androidx.compose.runtime.LaunchedEffect(Unit) { TvSing.load(context) }
     var group by rememberSaveable { mutableIntStateOf(0) }
@@ -272,6 +273,12 @@ fun TvSettingsPlace(nav: TvNav) {
             TvSettingRow(
                 TvSetting(tr(R.string.prism_tv_oled_mode), on = oledEnabled, info = tr(R.string.prism_tv_oled_info)),
                 TvSettingAction.Flip({ setTvModuleEnabled(context, TV_OLED_MODULE, it) }, oledEnabled),
+            ),
+        ) },
+        TvSettingGroup(tr(R.string.podcasts), PrismIcons.Podcasts, emptyList()) to { listOf(
+            TvSettingRow(
+                TvSetting(tr(R.string.prism_tv_podcasts_enabled), on = podcastsEnabled, info = tr(R.string.prism_tv_podcasts_info)),
+                TvSettingAction.Flip({ setTvModuleEnabled(context, TV_PODCASTS_MODULE, it) }, podcastsEnabled),
             ),
         ) },
         // #535: TV boxes have little room (8 GB); the caches can be emptied here, with OK on a confirmation.

@@ -2,4 +2,6 @@
 <resources>
     <string name="prism_tv_oled_mode">OLED mode</string>
     <string name="prism_tv_oled_info">Pure black background on Home, Search, Library and Settings. The player and its appearance remain unchanged.</string>
+    <string name="prism_tv_podcasts_enabled">Enable podcast module</string>
+    <string name="prism_tv_podcasts_info">Adds Podcasts to the TV navigation, including discovery, search, subscriptions and playback.</string>
 </resources>

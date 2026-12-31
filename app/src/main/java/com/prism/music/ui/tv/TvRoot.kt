@@ -42,6 +42,8 @@ import com.prism.music.tr
 import com.prism.music.ui.tv.modules.rememberTvModuleEnabled
 import com.prism.music.ui.tv.oled.TV_OLED_MODULE
 import com.prism.music.ui.tv.oled.TvOledBackdrop
+import com.prism.music.ui.tv.podcasts.TvPodcastsPage
+import com.prism.music.ui.tv.podcasts.TvPodcastPlayerPage
 import com.prism.music.ui.theme.PrismIcons
 import kotlinx.coroutines.launch
 
@@ -50,8 +52,17 @@ enum class TvSection(val label: () -> String, val icon: () -> ImageVector) {
     HOME({ tr(R.string.home) }, { PrismIcons.Home }),
     SEARCH({ tr(R.string.search) }, { PrismIcons.Search }),
     LIBRARY({ tr(R.string.library) }, { PrismIcons.Library }),
+    PODCASTS({ tr(R.string.podcasts) }, { PrismIcons.Podcasts }),
     SETTINGS({ tr(R.string.settings) }, { PrismIcons.Settings }),
 }
+
+internal const val TV_PODCASTS_MODULE = "podcasts"
+
+internal fun tvSections(podcastsEnabled: Boolean): List<TvSection> =
+    TvSection.entries.filter { podcastsEnabled || it != TvSection.PODCASTS }
+
+internal fun tvSectionWhenAvailable(section: TvSection, podcastsEnabled: Boolean): TvSection =
+    if (section == TvSection.PODCASTS && !podcastsEnabled) TvSection.HOME else section
 
 /** A page opened over the top-level places (Back closes it). [key] files its scroll and focus. */
 sealed interface TvRoute {
@@ -113,7 +124,15 @@ fun TvRoot(link: kotlinx.coroutines.flow.MutableStateFlow<android.net.Uri?> = re
         var section by rememberSaveable { mutableStateOf(TvSection.HOME) }
         val stack = remember { mutableStateListOf<TvRoute>() }
         val memory = remember { TvFocusMemory() }
-        val sectionKey = "section:${section.name}"
+        val podcastsEnabled = rememberTvModuleEnabled(TV_PODCASTS_MODULE)
+        val visibleSection = tvSectionWhenAvailable(section, podcastsEnabled)
+        val sectionKey = "section:${visibleSection.name}"
+        androidx.compose.runtime.LaunchedEffect(podcastsEnabled) {
+            if (!podcastsEnabled && section == TvSection.PODCASTS) {
+                section = TvSection.HOME
+                memory.opening("section:${TvSection.HOME.name}")
+            }
+        }
         val nav = remember(stack, memory) { TvNav(stack, memory) { "section:${section.name}" } }
         // First run (plan §2): welcome, then sign in with the phone or carry on without an account.
         val c = com.prism.music.ui.theme.LocalContainer.current
@@ -173,18 +192,18 @@ fun TvRoot(link: kotlinx.coroutines.flow.MutableStateFlow<android.net.Uri?> = re
         // lyrics or progress moving unseen), and each page comes back as it was.
         CompositionLocalProvider(LocalTvFocusMemory provides memory) { AmbientHost(onTv = true) { Box(Modifier.fillMaxSize()) {
             // The optional TV-only OLED mode never constructs the Aura on its four browsing screens.
-            TvOledBackdrop(oledEnabled, section, top)
+            TvOledBackdrop(oledEnabled, visibleSection, top)
             // The side navigation stays put while the places change beside it (focus moves from it into the new place);
             // each place keeps its own scroll and focus.
-            if (top == null) TvNavFrame(section, pick, focusNav = false, now = playingNow?.let { it.title to it.thumbnail }, onNowPlaying = { nav.go(TvRoute.Player) }) {
+            if (top == null) TvNavFrame(visibleSection, pick, focusNav = false, now = playingNow?.let { it.title to it.thumbnail }, onNowPlaying = { nav.go(TvRoute.Player) }, podcastsEnabled = podcastsEnabled) {
                 holder.SaveableStateProvider(sectionKey) {
-                    CompositionLocalProvider(LocalTvScreen provides sectionKey) { TvPlace(section, nav, pick) }
+                    CompositionLocalProvider(LocalTvScreen provides sectionKey) { TvPlace(visibleSection, nav, pick) }
                 }
             }
             else holder.SaveableStateProvider(top.key) {
                 CompositionLocalProvider(LocalTvScreen provides top.key) {
                     when (top) {
-                        TvRoute.Player -> TvPlayerPage(nav)
+                        TvRoute.Player -> if (podcastsEnabled && playingNow?.isEpisode == true) TvPodcastPlayerPage(nav) else TvPlayerPage(nav)
                         TvRoute.Lyrics -> TvLyricsPage(nav)
                         TvRoute.Video -> TvVideoPage(nav)
                         is TvRoute.Collection -> TvCollectionPage(top.item, nav)
@@ -216,6 +235,7 @@ fun TvNavFrame(
     /** What's playing (its title and cover), for the navigation's "Now playing"; null with nothing lined up. */
     now: Pair<String, String?>? = null,
     onNowPlaying: () -> Unit = {},
+    podcastsEnabled: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     // Entering the navigation (Left from a place) lands on the place being shown.
@@ -245,7 +265,7 @@ fun TvNavFrame(
                             .focusRestorerTo(current).testTag(TAG_NAV),
                         verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
                     ) {
-                        for (s in TvSection.entries) {
+                        for (s in tvSections(podcastsEnabled)) {
                             NavigationDrawerItem(
                                 selected = section == s,
                                 onClick = { onSection(s) },
@@ -305,6 +325,7 @@ private fun TvPlace(section: TvSection, nav: TvNav, onSection: (TvSection) -> Un
             TvSection.SEARCH -> TvSearchPlace(nav)
             TvSection.LIBRARY -> TvLibraryPlace(nav)
 
+            TvSection.PODCASTS -> TvPodcastsPage(nav)
             TvSection.SETTINGS -> TvSettingsPlace(nav)
         }
     }
