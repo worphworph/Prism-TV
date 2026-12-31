@@ -7,6 +7,12 @@
 package com.prism.music.data.podcast
 
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -50,10 +56,43 @@ internal val tvPodcastCountries = linkedMapOf("PL" to "Polska", "GB" to "United 
     "CA" to "Canada", "AU" to "Australia", "NL" to "Nederland", "SE" to "Sverige", "NO" to "Norge",
     "CZ" to "Česko", "UA" to "Україна")
 
+/** Limits concurrency across Discover, recommendations and Search, even when all six stores are selected. */
+internal const val MAX_TV_PODCAST_REGIONS = 6
+internal fun tvPodcastRegions(stored: String?, legacy: String? = null, locale: String = "PL"): List<String> {
+    fun valid(s: String?) = s.orEmpty().split(',').map { it.trim().uppercase(Locale.ROOT) }
+        .filter { it in tvPodcastCountries }.distinct().take(MAX_TV_PODCAST_REGIONS)
+    return valid(stored).ifEmpty { valid(legacy) }.ifEmpty { valid(locale) }.ifEmpty { listOf("PL") }
+}
+internal fun toggleTvPodcastRegion(selected: List<String>, region: String): List<String> =
+    when {
+        region !in tvPodcastCountries -> selected
+        region in selected && selected.size > 1 -> selected - region
+        region in selected || selected.size >= MAX_TV_PODCAST_REGIONS -> selected
+        else -> selected + region
+    }
+
+internal data class TvRegionalResults<T>(val items: List<T>, val failedRegions: List<String> = emptyList())
+
+/** Round robin keeps the first store from drowning out the others. Duplicate feeds/episodes take one slot. */
+internal fun <T, K> mergeTvPodcastRegions(rows: List<List<T>>, max: Int, key: (T) -> K): List<T> {
+    if (max <= 0) return emptyList()
+    val seen = HashSet<K>()
+    val result = ArrayList<T>()
+    for (i in 0 until (rows.maxOfOrNull { it.size } ?: 0)) {
+        for (row in rows) {
+            val item = row.getOrNull(i) ?: continue
+            if (seen.add(key(item))) result.add(item)
+            if (result.size >= max) return result
+        }
+    }
+    return result
+}
+
 private const val MAX_BODY_BYTES = 2L * 1024 * 1024
 
 /** Bounded, cancellable public Apple requests, sharing Prism's network configuration and connection pool. */
 internal class TvPodcastDirectory(client: OkHttpClient) {
+    private val requests = Semaphore(3)
     private val http = client.newBuilder().followRedirects(false).followSslRedirects(false)
         .callTimeout(18, TimeUnit.SECONDS).build()
     private fun country(value: String) = value.uppercase(Locale.ROOT).takeIf { it in tvPodcastCountries } ?: "PL"
@@ -96,6 +135,34 @@ internal class TvPodcastDirectory(client: OkHttpClient) {
             .addQueryParameter("term", q.trim().take(200)).build()
         return parseEpisodes(get(url))
     }
+    private suspend fun <T, K> across(
+        regions: List<String>, limit: Int, identify: (T) -> K, request: suspend (String) -> List<T>,
+    ): TvRegionalResults<T> = coroutineScope {
+        val valid = tvPodcastRegions(regions.joinToString(","))
+        val gathered = valid.map { region ->
+            async {
+                try {
+                    region to requests.withPermit { request(region) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    region to null
+                }
+            }
+        }.awaitAll()
+        val failed = gathered.filter { it.second == null }.map { it.first }
+        TvRegionalResults(mergeTvPodcastRegions(gathered.mapNotNull { it.second }, limit, identify), failed)
+    }
+
+    suspend fun searchShows(q: String, regions: List<String>): TvRegionalResults<TvDirectoryShow> =
+        across(regions, 90, { it.feed }) { searchShows(q, it) }
+
+    suspend fun searchEpisodes(q: String, regions: List<String>): TvRegionalResults<TvDirectoryEpisode> =
+        across(regions, 90, { ep -> ep.feed to ep.id }) { searchEpisodes(q, it) }
+
+    suspend fun top(regions: List<String>, genre: Int = 0): TvRegionalResults<TvDirectoryShow> =
+        across(regions, 90, { it.feed }) { top(it, genre, if (regions.size == 1) 30 else 20) }
+
     /** The chart's country is never silently replaced with another one. Lookup restores chart order. */
     suspend fun top(region: String, genre: Int = 0, limit: Int = 30): List<TvDirectoryShow> {
         require(tvPodcastGenres.any { it.id == genre })
