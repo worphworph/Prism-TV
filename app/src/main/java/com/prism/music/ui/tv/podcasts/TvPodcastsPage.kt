@@ -66,6 +66,10 @@ import com.prism.music.data.podcast.song
 import com.prism.music.data.podcast.tvPodcastCountries
 import com.prism.music.data.podcast.tvPodcastGenres
 import com.prism.music.data.podcast.tvPodcastPreferredGenres
+import com.prism.music.data.podcast.tvPodcastRegions
+import com.prism.music.data.podcast.toggleTvPodcastRegion
+import com.prism.music.data.podcast.MAX_TV_PODCAST_REGIONS
+import com.prism.music.data.podcast.TvRegionalResults
 import com.prism.music.tr
 import com.prism.music.ui.components.Artwork
 import com.prism.music.ui.screens.playEpisode
@@ -89,7 +93,8 @@ import java.util.Locale
 
 private const val TAG = "tv_podcasts"
 private const val PREFS = "tv_podcast_directory"
-private const val STORE = "store"
+private const val STORE = "store" // legacy single-country preference
+private const val STORES = "stores"
 private const val GENRE_PREFIX = "genre:"
 private enum class PodcastTab { DISCOVER, SEARCH, LIBRARY }
 private fun pod(en: String, pl: String) = if (Locale.getDefault().language == "pl") pl else en
@@ -225,8 +230,13 @@ fun TvPodcastsPage(nav: TvNav) {
     val feeds by if (store != null) store!!.shows.collectAsState() else remember { mutableStateOf(emptyList<RssShow>()) }
 
     var tab by rememberSaveable { mutableStateOf(PodcastTab.DISCOVER) }
-    var country by rememberSaveable { mutableStateOf(prefs.getString(STORE, null)?.takeIf { it in tvPodcastCountries }
-        ?: Locale.getDefault().country.takeIf { it in tvPodcastCountries } ?: "PL") }
+    var regionSelection by rememberSaveable {
+        mutableStateOf(tvPodcastRegions(prefs.getString(STORES, null), prefs.getString(STORE, null), Locale.getDefault().country).joinToString(","))
+    }
+    val regions = remember(regionSelection) { tvPodcastRegions(regionSelection) }
+    LaunchedEffect(regionSelection) {
+        prefs.edit().putString(STORES, regions.joinToString(",")).apply()
+    }
     var genre by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     var selected by rememberSaveable { mutableStateOf("") }  // YTM or RSS id
@@ -362,17 +372,22 @@ fun TvPodcastsPage(nav: TvNav) {
             resume.mapNotNull { it.song.podcastId }.toSet())
     }
     val followed = remember(feeds) { feeds.map { it.feedUrl }.toSet() }
-    val topChart = if (tab == PodcastTab.DISCOVER) fetch(Triple(country, genre, refresh), online) { directory.top(country, genre, 30) } else null
-    val personal = if (tab == PodcastTab.DISCOVER && genre == 0) recommendations.map { g ->
+    val topChart = if (tab == PodcastTab.DISCOVER) fetch(Triple(regions, genre, refresh), online) { directory.top(regions, genre) } else null
+    // A larger selection still gets a cross-region chart for every recommendation, but two shelves
+    // keep the amount of network work small on old TVs.
+    val personal = if (tab == PodcastTab.DISCOVER && genre == 0) recommendations.take(if (regions.size > 2) 2 else 3).map { g ->
         androidx.compose.runtime.key(g) {
-            g to fetch(Triple(country, g, refresh), online) { directory.top(country, g, 30).filterNot { it.feed in followed } }
+            g to fetch(Triple(regions, g, refresh), online) {
+                val found = directory.top(regions, g)
+                found.copy(items = found.items.filterNot { it.feed in followed })
+            }
         }
     } else emptyList()
     val ytHome = if (tab == PodcastTab.DISCOVER) fetch(refresh, online) { c.ytm.podcastsHome() } else null
-    val searchKey = query.trim() to country
+    val searchKey = query.trim() to regions
     val searching = tab == PodcastTab.SEARCH && query.trim().length >= 2
-    val publicShows = if (searching) fetch(searchKey, online, 400) { directory.searchShows(query, country) } else null
-    val publicEpisodes = if (searching) fetch(searchKey, online, 400) { directory.searchEpisodes(query, country) } else null
+    val publicShows = if (searching) fetch(searchKey, online, 400) { directory.searchShows(query, regions) } else null
+    val publicEpisodes = if (searching) fetch(searchKey, online, 400) { directory.searchEpisodes(query, regions) } else null
     val ytShows = if (searching) fetch(query, online, 400) { c.ytm.search(query.trim(), SearchFilter.PODCASTS).items.filterIsInstance<PodcastItem>() } else null
     val ytEpisodes = if (searching) fetch(query, online, 400) { c.ytm.search(query.trim(), SearchFilter.EPISODES).items.filterIsInstance<SongItem>().map { it.song } } else null
     LazyColumn(Modifier.fillMaxSize().testTag(TAG), contentPadding = PaddingValues(horizontal = 30.dp, vertical = 24.dp),
@@ -387,10 +402,16 @@ fun TvPodcastsPage(nav: TvNav) {
         }
         if (tab != PodcastTab.LIBRARY) item("countries") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Hint(pod("Podcast directory country", "Kraj katalogu podcastów"))
+                Hint(pod("Podcast catalogue regions (choose 1–$MAX_TV_PODCAST_REGIONS)",
+                    "Regiony katalogu podcastów (wybierz od 1 do $MAX_TV_PODCAST_REGIONS)"))
+                Hint(pod("Results from all selected stores; region is not an exact language filter.",
+                    "Wyniki ze wszystkich wybranych katalogów; region nie jest ścisłym filtrem języka."))
                 LazyRow(Modifier.rememberedFocus(), contentPadding = PaddingValues(4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(tvPodcastCountries.toList(), key = { it.first }) { (id, name) ->
-                        TvButton(name, { country = id; prefs.edit().putString(STORE, id).apply() }, Modifier.tvItem("$TAG/country/$id"), primary = id == country)
+                        val selectedRegion = id in regions
+                        TvButton((if (selectedRegion) "✓ " else "") + name, {
+                            regionSelection = toggleTvPodcastRegion(regions, id).joinToString(",")
+                        }, Modifier.tvItem("$TAG/country/$id"), primary = selectedRegion)
                     }
                 }
             }
@@ -408,7 +429,7 @@ fun TvPodcastsPage(nav: TvNav) {
                         TvButton(pod("Refresh discovery", "Odśwież odkrywanie"), { refresh++ }, Modifier.tvItem("$TAG/discover/refresh"))
                     }
                 }
-                item("directory-heading") { Heading(pod("Public podcasts", "Podcasty publiczne") + " · " + (tvPodcastCountries[country] ?: country)) }
+                item("directory-heading") { Heading(pod("Public podcasts", "Podcasty publiczne") + " · " + regions.joinToString(" · ")) }
                 topChart?.let { chart ->
                     val label = tvPodcastGenres.first { it.id == genre }
                     directoryShelf(pod(label.en, label.pl), "top", chart, ::chooseDirectory)
@@ -451,8 +472,12 @@ fun TvPodcastsPage(nav: TvNav) {
                     item("public-episodes/title") { Heading(pod("Public episodes", "Odcinki publiczne")) }
                     publicEpisodes?.let { result ->
                         status("public-episodes/state", result)
-                        if (result.value?.isEmpty() == true) item("public-episodes/empty") { Hint(tr(R.string.no_results)) }
-                        items(result.value.orEmpty(), key = { "public-episode/" + it.feed + it.id }) { e ->
+                        result.value?.let { regional ->
+                            directoryWarnings("public-episodes", regional.failedRegions)
+                            if (regional.items.isEmpty() && regional.failedRegions.size < regions.size)
+                                item("public-episodes/empty") { Hint(tr(R.string.no_results)) }
+                        }
+                        items(result.value?.items.orEmpty(), key = { "public-episode/" + it.feed + it.id }) { e ->
                             TvSongRow(e.title, e.show, e.durationMs.takeIf { it > 0 }?.let(::tvTime),
                                 { chooseEpisode(e) }, Modifier.fillMaxWidth().tvItem("$TAG/public-episode/" + e.feed + e.id), art = e.art)
                         }
@@ -483,12 +508,22 @@ fun TvPodcastsPage(nav: TvNav) {
     }
 }
 
-private fun LazyListScope.directoryShelf(title: String, key: String, result: Fetch<List<TvDirectoryShow>>, onShow: (TvDirectoryShow) -> Unit) {
+private fun LazyListScope.directoryWarnings(key: String, failed: List<String>) {
+    if (failed.isNotEmpty()) item("$key/regions-unavailable") {
+        Hint(pod("Unavailable catalogue regions: ", "Niedostępne katalogi: ") + failed.joinToString(", "))
+    }
+}
+
+private fun LazyListScope.directoryShelf(title: String, key: String, result: Fetch<TvRegionalResults<TvDirectoryShow>>, onShow: (TvDirectoryShow) -> Unit) {
     status("$key/state", result)
-    if (result.value?.isEmpty() == true) item("$key/empty") { Heading(title); Hint(tr(R.string.no_results)) }
-    podcastShelf(title, key, result.value.orEmpty().map { show ->
-        PodcastCard(show.feed, show.title, show.author, show.art) { onShow(show) }
-    })
+    result.value?.let { regional ->
+        directoryWarnings(key, regional.failedRegions)
+        if (regional.items.isEmpty() && regional.failedRegions.isEmpty())
+            item("$key/empty") { Heading(title); Hint(tr(R.string.no_results)) }
+        podcastShelf(title, key, regional.items.map { show ->
+            PodcastCard(show.feed, show.title, show.author, show.art) { onShow(show) }
+        })
+    }
 }
 
 @Composable
