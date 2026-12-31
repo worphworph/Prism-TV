@@ -32,7 +32,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: "platform-tools platforms;android-37"
+          packages: "platform-tools platforms;android-37.0"
       - name: Test TV modules and existing podcast/navigation behavior
         run: |
           ./gradlew --no-build-cache --no-daemon :app:testDebugUnitTest \
