@@ -11,7 +11,10 @@ import org.junit.Test
 class PodcastDriveSyncTest {
     private val writerA = "a".repeat(32)
     private val writerB = "b".repeat(32)
-    private val client = DriveClient("123-example.apps.googleusercontent.com", "fixture-client-secret")
+    private val session = "a".repeat(43)
+    private val proof = "b".repeat(43)
+    private val browser = "$DRIVE_AUTH_ORIGIN/oauth/authorize?session=$session"
+    private val wrappedRefresh = "v1." + "c".repeat(16) + "." + "d".repeat(28)
     private val feed = "https://feeds.example.org/show"
     private val ep = RssPodcasts.episodeId(RssPodcasts.showId(feed.toHttpUrl()), "episode")
     private val media = "https://feeds.example.org/episode.mp3"
@@ -20,79 +23,97 @@ class PodcastDriveSyncTest {
     private fun snapshot(writer: String, vararg points: DrivePosition) =
         DriveSnapshot(DRIVE_SCHEMA, writer, listOf(feed), points.toList())
     private fun body(request: Request): String = Buffer().also { request.body?.writeTo(it) }.readUtf8()
-    private fun successfulToken(refresh: String = "fixture-refresh") =
-        DriveHttpResult(200, """{"access_token":"fixture-access","refresh_token":"$refresh","token_type":"Bearer","scope":"$DRIVE_SCOPE","expires_in":3600}""")
-    private fun code(interval: Int = 5, expires: Int = 30) =
-        DriveHttpResult(200, """{"device_code":"fixture-device","user_code":"ABCD-EFGH","verification_url":"https://www.google.com/device","interval":$interval,"expires_in":$expires}""")
+    private fun successfulToken(refresh: String = wrappedRefresh) =
+        DriveHttpResult(200, """{"access_token":"fixture-access","refresh_token":"$refresh","token_type":"Bearer","scope":"$DRIVE_SCOPE"}""")
+    private fun started(interval: Int = 3, expires: Int = 30, url: String = browser) =
+        DriveHttpResult(200, """{"session":"$session","proof":"$proof","authorization_url":"$url","interval":$interval,"expires_in":$expires}""")
 
-    @Test fun importsInstalledJsonOnlyAndNeverUsesEndpointsFromIt() {
-        val parsed = parseDriveClient("""{"installed":{"client_id":"123-example.apps.googleusercontent.com","client_secret":"fixture-client-secret","token_uri":"https://evil.example/token"}}""".encodeToByteArray())
-        assertEquals(client, parsed)
-        assertFalse(parsed.toString().contains("fixture-client-secret"))
-        assertThrows(DriveFailure::class.java) {
-            parseDriveClient("""{"web":{"client_id":"123-example.apps.googleusercontent.com","client_secret":"fixture-client-secret"}}""".encodeToByteArray())
-        }
-        assertThrows(DriveFailure::class.java) { parseDriveClient(ByteArray(MAX_CONFIG_BYTES + 1)) }
-        assertFalse(officialVerificationUrl("https://google.com.evil.example/device"))
-        assertFalse(officialVerificationUrl("https://user@www.google.com/device"))
-        assertFalse(officialVerificationUrl("http://www.google.com/device"))
-        assertTrue(officialVerificationUrl("https://www.google.com/device"))
+    @Test fun browserUrlIsRestrictedToExactRelayAndSession() {
+        assertTrue(officialBrowserUrl(browser, session))
+        assertFalse(officialBrowserUrl(browser.replace("https:", "http:"), session))
+        assertFalse(officialBrowserUrl(browser.replace(".workers.dev", ".workers.dev.evil.example"), session))
+        assertFalse(officialBrowserUrl(browser.replace("/oauth/authorize", "/oauth/callback"), session))
+        assertFalse(officialBrowserUrl(browser + "&redirect_uri=https://evil.example", session))
+        assertFalse(officialBrowserUrl(browser, "z".repeat(43)))
+        assertFalse(officialBrowserUrl(browser, "bad"))
     }
 
-    @Test fun deviceCodeHonorsIntervalSlowDownAndOnlyDriveFile() = runBlocking {
+    @Test fun opensBrowserAutomaticallyAndPollsOnlyUsingPrivateProof() = runBlocking {
         var clock = 0L
         val calls = mutableListOf<Pair<Long, Request>>()
-        val replies = ArrayDeque(listOf(code(), DriveHttpResult(428, """{"error":"authorization_pending"}"""),
-            DriveHttpResult(403, """{"error":"slow_down"}"""), successfulToken()))
+        val replies = ArrayDeque(listOf(started(), DriveHttpResult(202, """{"error":"authorization_pending"}"""), successfulToken()))
         val oauth = DriveOAuth(DriveHttp { req, _ -> calls += clock to req; replies.removeFirst() },
             { clock }, { clock += it })
-        var shown: DriveCodeDisplay? = null
-        val token = oauth.authorize(client) { shown = it }
-        assertEquals("ABCD-EFGH", shown?.code)
-        assertEquals("https://www.google.com/device", shown?.url)
-        assertEquals("fixture-refresh", token.refresh)
-        assertEquals(listOf(0L, 5_000L, 10_000L, 20_000L), calls.map { it.first })
-        assertEquals("https://oauth2.googleapis.com/device/code", calls[0].second.url.toString())
-        assertTrue(body(calls[0].second).contains("scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.file"))
-        assertFalse(body(calls[0].second).contains("client_secret"))
-        assertEquals("https://oauth2.googleapis.com/token", calls[1].second.url.toString())
-        assertTrue(body(calls[1].second).contains("device_code=fixture-device"))
-        assertTrue(body(calls[1].second).contains("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"))
-        assertTrue(calls.all { it.second.url.host == "oauth2.googleapis.com" })
+        var shown: String? = null
+        val token = oauth.authorize { shown = it; assertEquals(1, calls.size) }
+        assertEquals(browser, shown)
+        assertFalse(shown!!.contains(proof))
+        assertEquals(wrappedRefresh, token.refresh)
+        assertEquals(listOf(0L, 3_000L, 6_000L), calls.map { it.first })
+        assertEquals(listOf("/oauth/start", "/oauth/poll", "/oauth/poll"), calls.map { it.second.url.encodedPath })
+        assertEquals("{}", body(calls[0].second))
+        assertTrue(calls.drop(1).all { body(it.second).contains(session) && body(it.second).contains(proof) })
+        assertTrue(calls.all { !body(it.second).contains("client_secret") && !body(it.second).contains("device_code") })
+        assertTrue(calls.all { it.second.url.host == "prism-tv-auth.mariusz-pucek.workers.dev" })
         assertFalse(token.toString().contains("fixture-access"))
     }
 
-    @Test fun deviceExpiryAndDeniedDoNotKeepPolling() = runBlocking {
+    @Test fun expiryDenialAndBrowserFailureCancelWithoutUnauthorizedPolling() = runBlocking {
         var now = 0L
-        var count = 0
-        val expires = DriveOAuth(DriveHttp { _, _ -> count++; code(expires = 2) }, { now }, { now += it })
-        assertEquals(DriveProblem.EXPIRED, try { expires.authorize(client) {}; null }
-            catch (e: DriveFailure) { e.problem })
-        assertEquals(1, count)
-        now = 0L
-        val deny = DriveOAuth(DriveHttp { _, _ ->
-            count++; if (count == 2) code() else DriveHttpResult(403, """{"error":"access_denied"}""")
+        val expiryCalls = mutableListOf<String>()
+        val expires = DriveOAuth(DriveHttp { req, _ ->
+            expiryCalls += req.url.encodedPath
+            if (req.url.encodedPath == "/oauth/start") started(expires = 2) else DriveHttpResult(200, "{}")
         }, { now }, { now += it })
-        assertEquals(DriveProblem.DENIED, try { deny.authorize(client) {}; null }
+        assertEquals(DriveProblem.EXPIRED, try { expires.authorize {}; null }
             catch (e: DriveFailure) { e.problem })
-        assertEquals(3, count)
+        assertEquals(listOf("/oauth/start", "/oauth/cancel"), expiryCalls)
+        now = 0L
+        val deniedCalls = mutableListOf<String>()
+        val deny = DriveOAuth(DriveHttp { req, _ ->
+            deniedCalls += req.url.encodedPath
+            when (req.url.encodedPath) {
+                "/oauth/start" -> started()
+                "/oauth/poll" -> DriveHttpResult(400, """{"error":"access_denied"}""")
+                else -> DriveHttpResult(200, "{}")
+            }
+        }, { now }, { now += it })
+        assertEquals(DriveProblem.DENIED, try { deny.authorize {}; null }
+            catch (e: DriveFailure) { e.problem })
+        assertEquals(listOf("/oauth/start", "/oauth/poll", "/oauth/cancel"), deniedCalls)
+        val browserCalls = mutableListOf<String>()
+        val unavailable = DriveOAuth(DriveHttp { req, _ ->
+            browserCalls += req.url.encodedPath
+            if (req.url.encodedPath == "/oauth/start") started() else DriveHttpResult(200, "{}")
+        }, { now }, { now += it })
+        assertEquals(DriveProblem.BROWSER, try { unavailable.authorize { throw DriveFailure(DriveProblem.BROWSER) }; null }
+            catch (e: DriveFailure) { e.problem })
+        assertEquals(listOf("/oauth/start", "/oauth/cancel"), browserCalls)
     }
 
-    @Test fun rejectsBroaderScopeAndRefreshUsesTokenEndpoint() = runBlocking {
+    @Test fun rejectsUntrustedBrowserAndBroaderScopeAndRefreshUsesRelay() = runBlocking {
         var now = 0L
+        val untrusted = DriveOAuth(DriveHttp { _, _ -> started(url = "https://evil.example/auth") }, { now }, { now += it })
+        assertEquals(DriveProblem.INVALID_RESPONSE, try { untrusted.authorize { fail("untrusted URL opened") }; null }
+            catch (e: DriveFailure) { e.problem })
         val oauth = DriveOAuth(DriveHttp { req, _ ->
-            if (req.url.encodedPath == "/device/code") code()
-            else successfulToken().copy(body = """{"access_token":"fixture","refresh_token":"fixture","token_type":"Bearer","scope":"https://www.googleapis.com/auth/drive"}""")
+            when (req.url.encodedPath) {
+                "/oauth/start" -> started()
+                "/oauth/poll" -> successfulToken().copy(body = """{"access_token":"fixture","refresh_token":"$wrappedRefresh","token_type":"Bearer","scope":"https://www.googleapis.com/auth/drive"}""")
+                else -> DriveHttpResult(200, "{}")
+            }
         }, { now }, { now += it })
-        assertEquals(DriveProblem.WRONG_SCOPE, try { oauth.authorize(client) {}; null }
+        assertEquals(DriveProblem.WRONG_SCOPE, try { oauth.authorize {}; null }
             catch (e: DriveFailure) { e.problem })
         val refresh = DriveOAuth(DriveHttp { req, _ ->
-            assertEquals("/token", req.url.encodedPath)
-            assertTrue(body(req).contains("grant_type=refresh_token"))
-            assertTrue(body(req).contains("refresh_token=fixture-refresh"))
-            DriveHttpResult(200, """{"access_token":"fixture-new-access","token_type":"Bearer","expires_in":3600}""")
+            assertEquals("/oauth/refresh", req.url.encodedPath)
+            assertEquals("$DRIVE_AUTH_ORIGIN/oauth/refresh", req.url.toString())
+            assertTrue(body(req).contains(wrappedRefresh))
+            assertFalse(body(req).contains("client_secret"))
+            DriveHttpResult(200, """{"access_token":"fixture-new-access","token_type":"Bearer","scope":"$DRIVE_SCOPE"}""")
         }, { 0L })
-        assertEquals("fixture-new-access", refresh.refresh(client, "fixture-refresh").access)
+        assertEquals("fixture-new-access", refresh.refresh(wrappedRefresh).access)
+        assertEquals(DriveProblem.NOT_AUTHORIZED, try { refresh.refresh("legacy-google-token"); null } catch (e: DriveFailure) { e.problem })
     }
 
     @Test fun mergesAdditivelyWithoutRewindAndPreservesDistinctEpisodeCuts() {

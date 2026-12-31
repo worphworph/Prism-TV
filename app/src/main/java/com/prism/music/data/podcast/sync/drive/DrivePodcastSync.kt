@@ -1,7 +1,6 @@
 package com.prism.music.data.podcast.sync.drive
 
 import android.content.Context
-import android.net.Uri
 import android.os.SystemClock
 import android.util.AtomicFile
 import com.prism.music.data.EpisodeProgress
@@ -31,10 +30,12 @@ import java.io.FileNotFoundException
 import java.io.InputStream
 import java.util.UUID
 
+internal const val WEB_AUTH_VERSION = 1
+
 @Serializable
 internal data class DriveLocalState(
-    val client: DriveClient,
     val writer: String,
+    val authVersion: Int = 0,
     val refresh: String? = null,
     val pendingFileId: String? = null,
     val seenRemote: Set<String> = emptySet(),
@@ -55,9 +56,19 @@ internal class DriveAuthStore(
         catch (_: Exception) { throw DriveFailure(DriveProblem.STORAGE) }
         return try {
             val clear = box.open(sealed) ?: throw DriveFailure(DriveProblem.STORAGE)
-            driveJson.decodeFromString<DriveLocalState>(clear).also {
-                if (!validDriveWriter(it.writer) || it.seenRemote.size > MAX_SNAPSHOT_FEEDS)
-                    throw DriveFailure(DriveProblem.STORAGE)
+            val saved = driveJson.decodeFromString<DriveLocalState>(clear)
+            if (!validDriveWriter(saved.writer) || saved.seenRemote.size > MAX_SNAPSHOT_FEEDS)
+                throw DriveFailure(DriveProblem.STORAGE)
+            when (saved.authVersion) {
+                WEB_AUTH_VERSION -> saved.also {
+                    if (it.refresh != null && !validWrappedRefresh(it.refresh)) throw DriveFailure(DriveProblem.STORAGE)
+                }
+                0 -> {
+                    // TV3 used a deleted TV OAuth client. Discard its credentials and grant,
+                    // retaining the stable device writer. Local podcast data is not touched.
+                    DriveLocalState(writer = saved.writer, authVersion = WEB_AUTH_VERSION).also { write(it) }
+                }
+                else -> throw DriveFailure(DriveProblem.STORAGE)
             }
         } catch (_: Exception) { throw DriveFailure(DriveProblem.STORAGE) }
     }
@@ -76,14 +87,14 @@ internal class DriveAuthStore(
     }
 }
 
-/** Bounded import; URI grants are used only to read a file deliberately selected by this user. */
+/** Keep encrypted local state reads bounded. */
 internal fun readBounded(input: InputStream, max: Int): ByteArray {
     val out = ByteArrayOutputStream()
     val buf = ByteArray(8192)
     while (true) {
         val count = input.read(buf)
         if (count < 0) break
-        if (count == 0) throw DriveFailure(DriveProblem.INVALID_CONFIG)
+        if (count == 0) throw DriveFailure(DriveProblem.INVALID_RESPONSE)
         if (count > 0) {
             if (out.size() + count > max) throw DriveFailure(DriveProblem.FILE_LIMIT)
             out.write(buf, 0, count)
@@ -92,13 +103,13 @@ internal fun readBounded(input: InputStream, max: Int): ByteArray {
     return out.toByteArray()
 }
 
-internal data class DriveSyncStatus(val configured: Boolean = false, val signedIn: Boolean = false, val lastSyncAt: Long = 0)
+internal data class DriveSyncStatus(val signedIn: Boolean = false, val lastSyncAt: Long = 0)
 internal data class DriveSyncReport(
     val files: Int, val importedFeeds: Int, val sentFeeds: Int, val importedProgress: Int,
     val sentProgress: Int, val unavailableFeeds: Int, val unappliedProgress: Int, val written: Boolean,
 )
 
-/** No worker, no periodic sync, no background sign-in. Call only in response to a TV panel button. */
+/** No background sync or sign-in; all actions originate from the TV panel. */
 internal class DrivePodcastSync(
     context: Context,
     private val library: () -> RssPodcasts,
@@ -109,36 +120,25 @@ internal class DrivePodcastSync(
     private val app = context.applicationContext
     private val store = DriveAuthStore(app)
 
-    suspend fun status(): DriveSyncStatus = withContext(Dispatchers.IO) {
-        store.read()?.let { DriveSyncStatus(true, it.refresh != null, it.lastSyncAt) } ?: DriveSyncStatus()
-    }
-
-    suspend fun importConfig(uri: Uri) = gate.withLock {
+    suspend fun status(): DriveSyncStatus = gate.withLock {
         withContext(Dispatchers.IO) {
-            val client = try {
-                app.contentResolver.openInputStream(uri)?.use { parseDriveClient(readBounded(it, MAX_CONFIG_BYTES)) }
-                    ?: throw DriveFailure(DriveProblem.INVALID_CONFIG)
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { throw DriveFailure(DriveProblem.INVALID_CONFIG) }
-            val existing = store.read()
-            // A signed-in account must explicitly disconnect before replacing its OAuth client.
-            if (existing?.refresh != null && existing.client != client) throw DriveFailure(DriveProblem.FILE_CONFLICT)
-            if (existing?.client != client) store.write(DriveLocalState(client, UUID.randomUUID().toString().replace("-", "")))
+            store.read()?.let { DriveSyncStatus(it.refresh != null, it.lastSyncAt) } ?: DriveSyncStatus()
         }
     }
 
-    suspend fun signIn(onCode: (DriveCodeDisplay) -> Unit) = gate.withLock {
+    suspend fun signIn(openBrowser: (String) -> Unit) = gate.withLock {
         withContext(Dispatchers.IO) {
             requireOnline()
-            val state = store.read() ?: throw DriveFailure(DriveProblem.NO_CONFIG)
+            val state = store.read() ?: DriveLocalState(
+                writer = UUID.randomUUID().toString().replace("-", ""),
+                authVersion = WEB_AUTH_VERSION)
             if (state.refresh != null) return@withContext
             GoogleDriveHttp().use { http ->
-                val t = DriveOAuth(http, SystemClock::elapsedRealtime).authorize(state.client) { code ->
-                    withContext(Dispatchers.Main) { onCode(code) }
+                val t = DriveOAuth(http, SystemClock::elapsedRealtime).authorize { url ->
+                    withContext(Dispatchers.Main) { openBrowser(url) }
                 }
                 currentCoroutineContext().ensureActive()
-                // A new authorization might be a deliberately different Google account. Never
-                // reuse a pending file identity or previous-account import state across sign-ins.
+                // Do not retain previous-account file identity or import bookkeeping.
                 store.write(state.copy(refresh = t.refresh ?: throw DriveFailure(DriveProblem.INVALID_RESPONSE),
                     pendingFileId = null, seenRemote = emptySet(), lastSyncAt = 0))
             }
@@ -152,16 +152,16 @@ internal class DrivePodcastSync(
         }
     }
 
-    suspend fun forgetConfig() = gate.withLock { withContext(Dispatchers.IO) { store.clear() } }
+    suspend fun resetAuthorization() = gate.withLock { withContext(Dispatchers.IO) { store.clear() } }
 
     suspend fun sync(): DriveSyncReport = gate.withLock {
         withContext(Dispatchers.IO) {
             requireOnline()
-            var state = store.read() ?: throw DriveFailure(DriveProblem.NO_CONFIG)
+            var state = store.read() ?: throw DriveFailure(DriveProblem.NOT_AUTHORIZED)
             val refresh = state.refresh ?: throw DriveFailure(DriveProblem.NOT_AUTHORIZED)
             GoogleDriveHttp().use { http ->
                 try {
-                    val token = DriveOAuth(http, SystemClock::elapsedRealtime).refresh(state.client, refresh)
+                    val token = DriveOAuth(http, SystemClock::elapsedRealtime).refresh(refresh)
                     token.refresh?.takeIf { it != refresh }?.let { state = state.copy(refresh = it); store.write(state) }
                     val api = DriveFiles(http, token.access)
                     val rss = library()

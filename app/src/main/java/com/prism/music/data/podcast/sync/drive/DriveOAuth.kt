@@ -3,8 +3,12 @@ package com.prism.music.data.podcast.sync.drive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -13,7 +17,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -26,36 +31,16 @@ import kotlin.coroutines.resumeWithException
 
 internal const val DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 internal const val MAX_CONFIG_BYTES = 16_384
+internal const val DRIVE_AUTH_ORIGIN = "https://prism-tv-auth.mariusz-pucek.workers.dev"
 internal const val MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
 internal val driveJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
 internal enum class DriveProblem {
-    INVALID_CONFIG, NO_CONFIG, STORAGE, OFFLINE, NOT_AUTHORIZED, DENIED, EXPIRED, WRONG_CLIENT, WRONG_SCOPE,
+    STORAGE, OFFLINE, NOT_AUTHORIZED, DENIED, EXPIRED, WRONG_CLIENT, WRONG_SCOPE, BROWSER,
     QUOTA, INVALID_RESPONSE, NETWORK, FILE_CONFLICT, FILE_LIMIT,
 }
 
 internal class DriveFailure(val problem: DriveProblem, val http: Int? = null) : IOException(problem.name)
-
-/** Only the installed client ID and secret are imported. Endpoints and scopes cannot be configured by the file. */
-@Serializable
-internal data class DriveClient(val id: String, val secret: String) {
-    override fun toString() = "DriveClient(redacted)"
-    init {
-        if (!id.matches(Regex("[A-Za-z0-9_-]{1,200}\\.apps\\.googleusercontent\\.com")) ||
-            secret.length !in 1..1024 || secret.any { it.isWhitespace() || it.isISOControl() })
-            throw DriveFailure(DriveProblem.INVALID_CONFIG)
-    }
-}
-
-internal fun parseDriveClient(raw: ByteArray): DriveClient {
-    if (raw.isEmpty() || raw.size > MAX_CONFIG_BYTES) throw DriveFailure(DriveProblem.INVALID_CONFIG)
-    return try {
-        val installed = driveJson.parseToJsonElement(raw.decodeToString()).jsonObject["installed"]?.jsonObject
-            ?: throw DriveFailure(DriveProblem.INVALID_CONFIG)
-        DriveClient(installed.text("client_id") ?: "", installed.text("client_secret") ?: "")
-    } catch (e: DriveFailure) { throw e }
-    catch (_: Exception) { throw DriveFailure(DriveProblem.INVALID_CONFIG) }
-}
 
 internal data class DriveHttpResult(val status: Int, val body: String, val etag: String? = null) {
     override fun toString() = "DriveHttpResult(status=$status, body=redacted)"
@@ -113,106 +98,112 @@ private fun JsonObject.text(key: String): String? = try {
 private fun JsonObject.number(key: String): Int? =
     try { this[key]?.jsonPrimitive?.intOrNull } catch (_: Exception) { null }
 
-internal data class DriveCodeDisplay(val url: String, val code: String) {
-    override fun toString() = "DriveCodeDisplay(redacted)"
-}
-private class DriveDeviceCode(val deviceCode: String, val display: DriveCodeDisplay, val expiresAt: Long, val intervalMs: Long)
+private val sessionPattern = Regex("[A-Za-z0-9_-]{43}")
 internal class DriveToken(val access: String, val refresh: String?) {
     override fun toString() = "DriveToken(redacted)"
 }
 
-internal fun officialVerificationUrl(raw: String): Boolean {
-    val url = raw.toHttpUrlOrNull() ?: return false
-    return raw.length <= 200 && url.isHttps && url.username.isEmpty() && url.password.isEmpty() &&
-        (url.host == "google.com" || url.host.endsWith(".google.com"))
+/** The relay only returns its dedicated browser entry point, never an arbitrary URI. */
+internal fun officialBrowserUrl(raw: String, session: String): Boolean {
+    if (!sessionPattern.matches(session)) return false
+    return raw == "$DRIVE_AUTH_ORIGIN/oauth/authorize?session=$session" && raw.toHttpUrlOrNull()?.isHttps == true
 }
 
-/** Google TV OAuth device authorization. The only requested (and accepted) scope is drive.file. */
+internal fun validWrappedRefresh(value: String): Boolean =
+    value.length <= 8192 && Regex("v1\\.[A-Za-z0-9_-]{16}\\.[A-Za-z0-9_-]{22,}").matches(value)
+
+/** Web OAuth callback and Google client credentials are handled only by the isolated relay.
+ *  The app holds an in-memory poll capability and opens the browser, then consumes the result once.
+ */
 internal class DriveOAuth(
     private val http: DriveHttp,
     private val monotonicMs: () -> Long,
     private val wait: suspend (Long) -> Unit = { delay(it) },
 ) {
-    private suspend fun post(path: String, fields: Map<String, String>): DriveHttpResult {
-        val form = FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) } }.build()
-        val request = Request.Builder().url("https://oauth2.googleapis.com/$path")
-            .header("Accept", "application/json").post(form).build()
+    private suspend fun post(path: String, fields: Map<String, String> = emptyMap()): DriveHttpResult {
+        val body = buildJsonObject { fields.forEach { (k, v) -> put(k, v) } }.toString()
+            .toRequestBody("application/json".toMediaType())
+        val request = Request.Builder().url("$DRIVE_AUTH_ORIGIN/oauth/$path")
+            .header("Accept", "application/json").post(body).build()
         return http.send(request, MAX_CONFIG_BYTES)
     }
 
     private fun error(result: DriveHttpResult): DriveFailure {
         val e = runCatching { result.json().text("error") }.getOrNull()
         return DriveFailure(when {
-            e == "invalid_client" || e == "unsupported_grant_type" -> DriveProblem.WRONG_CLIENT
+            e == "invalid_client" || e == "not_configured" -> DriveProblem.WRONG_CLIENT
             e == "invalid_grant" -> DriveProblem.NOT_AUTHORIZED
-            e == "expired_token" -> DriveProblem.EXPIRED
-            e == "access_denied" || e == "admin_policy_enforced" || e == "org_internal" -> DriveProblem.DENIED
-            result.status == 429 || runCatching { result.json().text("error_code") }.getOrNull() == "rate_limit_exceeded" -> DriveProblem.QUOTA
+            e == "expired_token" || result.status == 410 -> DriveProblem.EXPIRED
+            e == "access_denied" -> DriveProblem.DENIED
+            e == "wrong_scope" -> DriveProblem.WRONG_SCOPE
+            result.status == 429 || e == "quota" -> DriveProblem.QUOTA
+            e == "network" || result.status == 503 -> DriveProblem.NETWORK
             else -> DriveProblem.INVALID_RESPONSE
         }, result.status)
     }
 
-    private suspend fun requestCode(client: DriveClient): DriveDeviceCode {
-        val result = post("device/code", mapOf("client_id" to client.id, "scope" to DRIVE_SCOPE))
-        if (!result.success()) throw error(result)
+    suspend fun authorize(openBrowser: suspend (String) -> Unit): DriveToken {
+        val result = post("start")
+        if (result.status != 200) throw error(result)
         val j = result.json()
-        val code = j.text("device_code")?.takeIf { it.length in 1..4096 && it.none(Char::isISOControl) }
+        val session = j.text("session")?.takeIf(sessionPattern::matches)
             ?: throw DriveFailure(DriveProblem.INVALID_RESPONSE)
-        val user = j.text("user_code")?.takeIf { it.length in 1..40 && it.all { c -> c.code in 32..126 } }
+        val proof = j.text("proof")?.takeIf(sessionPattern::matches)
             ?: throw DriveFailure(DriveProblem.INVALID_RESPONSE)
-        val url = (j.text("verification_url") ?: j.text("verification_uri"))?.takeIf(::officialVerificationUrl)
+        val url = j.text("authorization_url")?.takeIf { officialBrowserUrl(it, session) }
             ?: throw DriveFailure(DriveProblem.INVALID_RESPONSE)
-        val expiry = j.number("expires_in")?.takeIf { it in 1..3600 }
+        val expiry = j.number("expires_in")?.takeIf { it in 1..600 }
             ?: throw DriveFailure(DriveProblem.INVALID_RESPONSE)
-        val interval = j.number("interval")?.takeIf { it in 1..600 }
+        val interval = j.number("interval")?.takeIf { it in 2..60 }
             ?: throw DriveFailure(DriveProblem.INVALID_RESPONSE)
-        return DriveDeviceCode(code, DriveCodeDisplay(url, user), monotonicMs() + expiry * 1000L, interval * 1000L)
-    }
-
-    suspend fun authorize(client: DriveClient, onCode: suspend (DriveCodeDisplay) -> Unit): DriveToken {
-        val grant = requestCode(client)
-        currentCoroutineContext().ensureActive()
-        onCode(grant.display)
-        var interval = grant.intervalMs
-        // Every request is separated by at least the server's interval. A slow_down increases it.
-        while (true) {
+        val expiresAt = monotonicMs() + expiry * 1_000L
+        val credentials = mapOf("session" to session, "proof" to proof)
+        var redeemed = false
+        try {
             currentCoroutineContext().ensureActive()
-            val left = grant.expiresAt - monotonicMs()
-            if (left <= 0L) throw DriveFailure(DriveProblem.EXPIRED)
-            wait(minOf(left, interval))
-            currentCoroutineContext().ensureActive()
-            if (monotonicMs() >= grant.expiresAt) throw DriveFailure(DriveProblem.EXPIRED)
-            val response = post("token", mapOf(
-                "client_id" to client.id, "client_secret" to client.secret,
-                "device_code" to grant.deviceCode, "grant_type" to "urn:ietf:params:oauth:grant-type:device_code"))
-            currentCoroutineContext().ensureActive()
-            if (response.success()) return token(response, requireRefresh = true)
-            when (runCatching { response.json().text("error") }.getOrNull()) {
-                "authorization_pending" -> Unit
-                "slow_down" -> interval += 5000L
-                else -> throw error(response)
+            openBrowser(url)
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val left = expiresAt - monotonicMs()
+                if (left <= 0L) throw DriveFailure(DriveProblem.EXPIRED)
+                wait(minOf(left, interval * 1_000L))
+                currentCoroutineContext().ensureActive()
+                if (monotonicMs() >= expiresAt) throw DriveFailure(DriveProblem.EXPIRED)
+                val response = post("poll", credentials)
+                currentCoroutineContext().ensureActive()
+                if (response.status == 202 &&
+                    runCatching { response.json().text("error") }.getOrNull() == "authorization_pending") continue
+                if (response.status != 200) throw error(response)
+                val token = token(response, requireRefresh = true)
+                redeemed = true
+                return token
+            }
+        } finally {
+            // A panel can be closed while the browser is open. Best-effort cancellation promptly
+            // removes the pending session; a server TTL independently expires abandoned sessions.
+            if (!redeemed) withContext(NonCancellable) {
+                withTimeoutOrNull(3_000L) { runCatching { post("cancel", credentials) } }
             }
         }
     }
 
-    suspend fun refresh(client: DriveClient, refresh: String): DriveToken {
-        val response = post("token", mapOf("client_id" to client.id, "client_secret" to client.secret,
-            "refresh_token" to refresh, "grant_type" to "refresh_token"))
-        if (!response.success()) throw error(response)
+    suspend fun refresh(refresh: String): DriveToken {
+        if (!validWrappedRefresh(refresh)) throw DriveFailure(DriveProblem.NOT_AUTHORIZED)
+        val response = post("refresh", mapOf("refresh_token" to refresh))
+        if (response.status != 200) throw error(response)
         return token(response, requireRefresh = false)
     }
 
     private fun token(response: DriveHttpResult, requireRefresh: Boolean): DriveToken {
         val j = response.json()
         if (!j.text("token_type").equals("Bearer", ignoreCase = true)) throw DriveFailure(DriveProblem.INVALID_RESPONSE)
-        val scope = j.text("scope")
-        if ((requireRefresh && scope == null) ||
-            (scope != null && scope.split(' ').filter(String::isNotBlank).toSet() != setOf(DRIVE_SCOPE)))
+        if (j.text("scope")?.split(' ')?.filter(String::isNotBlank)?.toSet() != setOf(DRIVE_SCOPE))
             throw DriveFailure(DriveProblem.WRONG_SCOPE)
-        val access = j.text("access_token")?.takeIf { it.length in 1..4096 && it.none(Char::isWhitespace) }
+        val access = j.text("access_token")?.takeIf { it.length in 1..4096 && it.none { c -> c.isWhitespace() || c.isISOControl() } }
             ?: throw DriveFailure(DriveProblem.INVALID_RESPONSE)
-        val refresh = j.text("refresh_token")?.takeIf { it.length in 1..4096 && it.none(Char::isWhitespace) }
-        if (requireRefresh && refresh == null) throw DriveFailure(DriveProblem.INVALID_RESPONSE)
+        val refresh = j.text("refresh_token")
+        if ((requireRefresh || refresh != null) && (refresh == null || !validWrappedRefresh(refresh)))
+            throw DriveFailure(DriveProblem.INVALID_RESPONSE)
         return DriveToken(access, refresh)
     }
 }
