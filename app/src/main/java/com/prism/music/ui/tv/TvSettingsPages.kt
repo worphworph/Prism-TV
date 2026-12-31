@@ -185,6 +185,7 @@ fun TvSettingsPlace(nav: TvNav) {
     var choosing by remember { mutableStateOf<Pair<String, List<TvAction>>?>(null) }
     var info by remember { mutableStateOf<TvSetting?>(null) }
     var pickingPodcastSync by remember { mutableStateOf(false) }
+    var pickingPodcastDrive by remember { mutableStateOf(false) }
     var pickingPodcastCountries by remember { mutableStateOf(false) }
     var pickingLight by remember { mutableStateOf(false) }
     var pickingLyricsStyle by remember { mutableStateOf(false) }
@@ -289,6 +290,8 @@ fun TvSettingsPlace(nav: TvNav) {
                 addAll(podcastListeningRows)
                 add(TvSettingRow(TvSetting(tr(R.string.podcast_sync_title), info = tr(R.string.podcast_sync_summary)),
                     TvSettingAction.Run { pickingPodcastSync = true }))
+                add(TvSettingRow(TvSetting(tr(R.string.podcast_drive_title), info = tr(R.string.podcast_drive_summary)),
+                    TvSettingAction.Run { pickingPodcastDrive = true }))
             }
         } },
         // #535: TV boxes have little room (8 GB); the caches can be emptied here, with OK on a confirmation.
@@ -343,6 +346,9 @@ fun TvSettingsPlace(nav: TvNav) {
         }
         if (pickingPodcastSync) {
             com.prism.music.ui.tv.podcasts.TvPodcastSyncPanel { pickingPodcastSync = false }
+        }
+        if (pickingPodcastDrive) {
+            com.prism.music.ui.tv.podcasts.TvPodcastDrivePanel { pickingPodcastDrive = false }
         }
         if (pickingPodcastCountries) {
             TvPanelBox(LocalTvScreen.current + "/podcastcountries") {

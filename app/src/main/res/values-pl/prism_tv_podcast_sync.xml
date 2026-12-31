@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="podcast_sync_title">Synchronizacja podcastów</string>
+    <string name="podcast_sync_title">Synchronizacja gPodder / Nextcloud</string>
     <string name="podcast_sync_summary">Ręczna synchronizacja subskrypcji RSS i postępu przez gPodder lub Nextcloud.</string>
     <string name="podcast_sync_privacy">Synchronizuj teraz wysyła adresy kanałów RSS i postęp odsłuchu do wybranego serwera. Pierwsza synchronizacja scala biblioteki; kolejne udostępniają nowe subskrypcje i najdalszy postęp. Usunięcia, zerowanie postępu i aktualnie odtwarzane odcinki nie są synchronizowane. Nie obejmuje podcastów YouTube.</string>
     <string name="podcast_sync_server">Adres serwera HTTPS</string>
@@ -16,7 +16,7 @@
     <string name="podcast_sync_disconnect">Rozłącz</string>
     <string name="podcast_sync_close">Zamknij</string>
     <string name="podcast_sync_disconnected">Połączenie usunięte. Wszystkie lokalne subskrypcje i postęp zachowane.</string>
-    <string name="podcast_sync_google_unavailable">Synchronizacja Dysku Google wymaga osobnego klienta OAuth zarejestrowanego dla tej wersji Prisma; logowanie YouTube nie daje dostępu do Dysku. Niedostępna w tej kompilacji.</string>
+    <string name="podcast_sync_google_unavailable">Synchronizacja Dysku Google ma osobną opcję w ustawieniach podcastów.</string>
     <string name="podcast_sync_offline">Wyłącz tryb offline przed synchronizacją.</string>
     <string name="podcast_sync_invalid">Wprowadź poprawny adres HTTPS, nazwę użytkownika, identyfikator urządzenia (gPodder) i hasło.</string>
     <string name="podcast_sync_secret_error">Nie udało się odblokować zapisanego hasła. Wprowadź hasło ponownie.</string>
