@@ -3,8 +3,9 @@
 Upstream: [Yigder/Prism](https://github.com/Yigder/Prism), based on 1.9.1 (f464d22b5962cf17748a4556feefca74fdae970f). Licensed GPLv3, see LICENSE.
 
 The Android TV-only modules are opt-in and kept separate from upstream:
-- OLED: Home, Search, Library and Settings use an opaque black background only when enabled. Player, lyrics, video, Sing, screen mute, ambient and phone UI retain upstream rendering.
+- OLED: Home, Search, Library, Settings and podcast browsing use an opaque black background only when enabled. Player, lyrics, video, Sing, screen mute, ambient and phone UI retain upstream rendering.
 - Podcasts: TV-native screens atop Prism's existing YouTube Music/RSS/episode playback stores. Public podcast directory discovery uses Apple's public catalogue; follows and verified feed episodes go through Prism RSS. The search and discovery concepts are inspired by [GlassCast](https://github.com/theglassmaker/GlassCast-for-Android), also GPLv3. No separate playback engine or external paid service.
+- Country selection: a new installation begins with Poland; TV1 selections are migrated into a personal editable list, preserving order and checked membership. All 175 countries/regions in Apple's [free audio podcast availability table](https://podcasters.apple.com/support/904-availability-of-apple-podcasts-features) can be searched by localized name, English name or code and added independently of checkbox selection. Removing a country removes its checked membership; unchecking never removes it from the list. Requests are made for checked countries only, with shared concurrency limited to three, short-lived bounded metadata caches and round-robin deduplication. Apple store-specific failures are shown instead of substituting a different country.
 
 Module preferences are stored independently and default off. Update upstream on a separate integration branch, reapply the small integration edits in TvRoot/TvSettingsPages, resolve version code monotonically, and run the targeted TV/podcast regression tests before signing. Retain the private repository signing secret and published manifest public key; never replace the keys on an upgrade.
 

@@ -13,6 +13,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -35,6 +40,11 @@ import com.prism.music.ui.tv.TvSeekLine
 import com.prism.music.ui.tv.TvProgress
 import com.prism.music.ui.tv.rememberTvNow
 import com.prism.music.ui.tv.tvItem
+import com.prism.music.ui.tv.LocalTvFocusMemory
+import com.prism.music.ui.tv.LocalTvScreen
+import com.prism.music.ui.tv.TvActionPanel
+import com.prism.music.ui.tv.TvPanel
+import com.prism.music.data.podcast.enhancements.PodcastSkipState
 
 private const val PLAYER = "tv_podcast_player"
 private val SPEEDS = listOf(0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
@@ -49,11 +59,19 @@ fun TvPodcastPlayerPage(nav: TvNav) {
     val c = LocalContainer.current
     val now = rememberTvNow(c)
     val speed by c.player.episodeSpeed.collectAsState()
+    val song by c.player.currentSong.collectAsState()
+    val skip by PodcastSkipState.state.collectAsState()
+    val listening = rememberTvPodcastListeningRows(c)
+    var menu by remember { mutableStateOf(false) }
+    var returnCount by remember { mutableIntStateOf(0) }
+    val memory = LocalTvFocusMemory.current
+    val screen = LocalTvScreen.current
+    val closeMenu: () -> Unit = { menu = false; memory.opening(screen); returnCount++ }
     com.prism.music.ui.player.TellsPlayerInSight(now != null)
     if (now == null) { TvStarting { nav.back() }; return }
     Box(Modifier.fillMaxSize().testTag(PLAYER)) {
         TvMeshBackdrop(now.art)
-        Row(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 24.dp),
+        key(returnCount) { Row(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(36.dp), verticalAlignment = Alignment.CenterVertically) {
             Artwork(now.art, Modifier.sizeIn(maxWidth = 285.dp, maxHeight = 285.dp).aspectRatio(1f),
                 shape = RoundedCornerShape(18.dp), size = 720)
@@ -72,8 +90,20 @@ fun TvPodcastPlayerPage(nav: TvNav) {
                     TvButton("+30 s", { c.player.seekBy(30_000L) }, Modifier.tvItem("$PLAYER/forward"))
                     TvButton("${speed}×", { c.player.setEpisodeSpeed(nextTvPodcastSpeed(speed)) }, Modifier.tvItem("$PLAYER/speed"))
                 }
-                if (now.hasVideo) TvButton(tr(R.string.video), { nav.go(TvRoute.Video) }, Modifier.tvItem("$PLAYER/video"), icon = PrismIcons.Video)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (now.hasVideo) TvButton(tr(R.string.video), { nav.go(TvRoute.Video) }, Modifier.tvItem("$PLAYER/video"), icon = PrismIcons.Video)
+                    TvIconButton(PrismIcons.More, tr(R.string.more), { menu = true }, Modifier.tvItem("$PLAYER/listening"))
+                    if (skip.episode == song?.id && skip.undo != null)
+                        TvButton(tvPodcastUndoLabel(), { PodcastSkipState.undo() }, Modifier.tvItem("$PLAYER/undo"))
+                }
+                if (skip.episode == song?.id) tvPodcastSkipHint(skip)?.let { hint ->
+                    Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
             }
+        } }
+        if (menu) TvPanel("podcast-listening", closeMenu) {
+            TvActionPanel(tr(R.string.podcasts), tvPodcastListeningActions(listening))
         }
     }
 }

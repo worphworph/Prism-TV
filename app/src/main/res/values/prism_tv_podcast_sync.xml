@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="podcast_sync_title">Podcast synchronization</string>
+    <string name="podcast_sync_summary">Manual RSS subscription and listening progress sync via gPodder or Nextcloud.</string>
+    <string name="podcast_sync_privacy">Sync now sends your RSS feed addresses and listening progress to the chosen server. First sync merges both libraries; new subscriptions and the furthest progress are shared. Removals, resets and currently playing episodes are not synchronized. YouTube podcasts are not included.</string>
+    <string name="podcast_sync_server">HTTPS server address</string>
+    <string name="podcast_sync_user">Username</string>
+    <string name="podcast_sync_device">gPodder device ID</string>
+    <string name="podcast_sync_gpodder_help">A new Prism TV device is registered on the server. If your server uses sync groups, link it to your other devices in the server settings. Existing groups are never changed automatically.</string>
+    <string name="podcast_sync_nextcloud_help">Enter the base address of a Nextcloud server with the GPodder Sync app installed. Use your Nextcloud app password.</string>
+    <string name="podcast_sync_password">Password or app password</string>
+    <string name="podcast_sync_password_saved">Password (saved securely; leave blank to reuse)</string>
+    <string name="podcast_sync_last">Last successful sync: %1$s</string>
+    <string name="podcast_sync_now">Sync now</string>
+    <string name="podcast_sync_running">Syncing…</string>
+    <string name="podcast_sync_disconnect">Disconnect</string>
+    <string name="podcast_sync_close">Close</string>
+    <string name="podcast_sync_disconnected">Connection cleared. All local subscriptions and progress are kept.</string>
+    <string name="podcast_sync_google_unavailable">Google Drive sync needs a separate OAuth client registered for this Prism build; YouTube sign-in is not Drive access. Not available in this build.</string>
+    <string name="podcast_sync_offline">Disable Offline mode before synchronizing.</string>
+    <string name="podcast_sync_invalid">Enter a valid HTTPS server, username, device ID (gPodder) and password.</string>
+    <string name="podcast_sync_secret_error">The saved password could not be unlocked. Enter your password again.</string>
+    <string name="podcast_sync_large">The server returned too much data for the TV. No deletion was performed.</string>
+    <string name="podcast_sync_response">The server did not return gPodder-compatible data.</string>
+    <string name="podcast_sync_http">Sync server returned HTTP %1$d. Check the address and credentials.</string>
+    <string name="podcast_sync_error">Synchronization could not finish. You can retry; no subscriptions or progress were deleted.</string>
+    <string name="podcast_sync_result">RSS subscriptions: %1$d imported, %2$d sent. Progress: %3$d imported, %4$d sent. Unavailable feeds: %5$d; progress not applied: %6$d.</string>
+</resources>

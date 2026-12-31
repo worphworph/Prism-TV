@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -63,22 +64,21 @@ import com.prism.music.data.podcast.TvDirectoryShow
 import com.prism.music.data.podcast.TvPodcastDirectory
 import com.prism.music.data.podcast.matchTvPodcastEpisode
 import com.prism.music.data.podcast.song
-import com.prism.music.data.podcast.tvPodcastCountries
+import com.prism.music.data.podcast.TvPodcastCountrySelection
 import com.prism.music.data.podcast.tvPodcastGenres
 import com.prism.music.data.podcast.tvPodcastPreferredGenres
-import com.prism.music.data.podcast.tvPodcastRegions
-import com.prism.music.data.podcast.toggleTvPodcastRegion
-import com.prism.music.data.podcast.MAX_TV_PODCAST_REGIONS
 import com.prism.music.data.podcast.TvRegionalResults
 import com.prism.music.tr
 import com.prism.music.ui.components.Artwork
 import com.prism.music.ui.screens.playEpisode
 import com.prism.music.ui.theme.LocalContainer
+import com.prism.music.ui.theme.PrismIcons
 import com.prism.music.ui.tv.LocalTvFocusMemory
 import com.prism.music.ui.tv.LocalTvScreen
 import com.prism.music.ui.tv.TvButton
 import com.prism.music.ui.tv.TvCard
 import com.prism.music.ui.tv.TvNav
+import com.prism.music.ui.tv.TvIconButton
 import com.prism.music.ui.tv.TvRoute
 import com.prism.music.ui.tv.TvSongRow
 import com.prism.music.ui.tv.rememberedFocus
@@ -95,10 +95,36 @@ private const val TAG = "tv_podcasts"
 private const val PREFS = "tv_podcast_directory"
 private const val STORE = "store" // legacy single-country preference
 private const val STORES = "stores"
+private const val COUNTRY_LIST = "country_list_v2"
 private const val GENRE_PREFIX = "genre:"
 private enum class PodcastTab { DISCOVER, SEARCH, LIBRARY }
-private fun pod(en: String, pl: String) = if (Locale.getDefault().language == "pl") pl else en
+internal fun pod(en: String, pl: String) = if (Locale.getDefault().language == "pl") pl else en
 private fun Context.podcastPrefs() = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+/** One persisted selection shared by the podcast pages and Settings; no background requests. */
+@Composable
+internal fun rememberPodcastCountrySelection(): Pair<TvPodcastCountrySelection, (TvPodcastCountrySelection) -> Unit> {
+    val context = LocalContext.current
+    val prefs = remember(context) { context.podcastPrefs() }
+    fun read() = TvPodcastCountrySelection.restore(
+        prefs.getString(COUNTRY_LIST, null), prefs.getString(STORES, null), prefs.getString(STORE, null),
+    )
+    var selected by remember(prefs) { mutableStateOf(read()) }
+    fun update(next: TvPodcastCountrySelection) {
+        selected = next
+        prefs.edit().putString(COUNTRY_LIST, next.countries.joinToString(","))
+            .putString(STORES, next.active.joinToString(",")).apply()
+    }
+    DisposableEffect(prefs) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == COUNTRY_LIST || key == STORES || key == STORE) selected = read()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        if (!prefs.contains(COUNTRY_LIST)) update(read()) else selected = read()
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return selected to ::update
+}
 private fun encodeGenres(genres: Set<Int>) = genres.joinToString(",")
 private fun decodeGenres(value: String?) = value.orEmpty().split(",").mapNotNull { it.toIntOrNull() }.toSet()
 private fun tabLabel(tab: PodcastTab) = when (tab) {
@@ -140,10 +166,10 @@ private fun LazyListScope.podcastShelf(name: String, key: String, cards: List<Po
         }
     }
 }
-@Composable private fun Heading(title: String) {
+@Composable internal fun Heading(title: String) {
     Text(title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
 }
-@Composable private fun Hint(label: String) {
+@Composable internal fun Hint(label: String) {
     Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 private fun LazyListScope.status(key: String, result: Fetch<*>) {
@@ -164,8 +190,16 @@ private fun PodcastEpisodeRow(song: Song, played: Boolean, left: Long?, tag: Str
         song.durationSec > 0 -> tvTime(song.durationSec * 1000L)
         else -> null
     }
-    TvSongRow(if (played) "✓  ${song.title}" else song.title, song.artistText, duration, onPlay,
-        Modifier.fillMaxWidth().tvItem(tag), art = song.thumbnail)
+    val c = LocalContainer.current
+    // Reuse Prism's existing queue; the main row still plays/resumes on OK.
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        TvSongRow(if (played) "✓  ${song.title}" else song.title, song.artistText, duration, onPlay,
+            Modifier.weight(1f).tvItem(tag), art = song.thumbnail)
+        TvIconButton(PrismIcons.Queue, tr(R.string.add_to_queue), {
+            c.player.addToQueue(song)
+        }, Modifier.tvItem("$tag/queue"))
+    }
 }
 private fun LazyListScope.episodes(
     title: String, key: String, songs: List<Song>, played: Set<String>, progress: Map<String, Long>, play: (Song) -> Unit,
@@ -179,7 +213,7 @@ private fun LazyListScope.episodes(
 
 /** TV keyboard opens only after OK; Back leaves editing, never the entire podcast place. */
 @Composable
-private fun PodcastInput(
+internal fun PodcastInput(
     value: String, hint: String, id: String, onChange: (String) -> Unit, submitted: () -> Unit = {},
 ) {
     var typing by remember { mutableStateOf(false) }
@@ -230,13 +264,9 @@ fun TvPodcastsPage(nav: TvNav) {
     val feeds by if (store != null) store!!.shows.collectAsState() else remember { mutableStateOf(emptyList<RssShow>()) }
 
     var tab by rememberSaveable { mutableStateOf(PodcastTab.DISCOVER) }
-    var regionSelection by rememberSaveable {
-        mutableStateOf(tvPodcastRegions(prefs.getString(STORES, null), prefs.getString(STORE, null), Locale.getDefault().country).joinToString(","))
-    }
-    val regions = remember(regionSelection) { tvPodcastRegions(regionSelection) }
-    LaunchedEffect(regionSelection) {
-        prefs.edit().putString(STORES, regions.joinToString(",")).apply()
-    }
+    val (countrySelection, updateCountries) = rememberPodcastCountrySelection()
+    val regions = countrySelection.active
+    var editingCountries by rememberSaveable { mutableStateOf(false) }
     var genre by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     var selected by rememberSaveable { mutableStateOf("") }  // YTM or RSS id
@@ -254,6 +284,13 @@ fun TvPodcastsPage(nav: TvNav) {
     var refresh by rememberSaveable { mutableIntStateOf(0) }
     val memory = LocalTvFocusMemory.current
     val sectionKey = LocalTvScreen.current
+
+    if (editingCountries) {
+        val closeEditor = { editingCountries = false; memory.opening(sectionKey) }
+        BackHandler { closeEditor() }
+        TvPodcastCountryManager(countrySelection, updateCountries, closeEditor, "$sectionKey/countries")
+        return
+    }
 
     // New detail pages take focus independently; Back lands on the preceding card, not the music navigation rail.
     val detailKey = "$sectionKey/detail/${selected.ifBlank { if (manual) "rss" else pendingFeed }}"
@@ -372,10 +409,10 @@ fun TvPodcastsPage(nav: TvNav) {
             resume.mapNotNull { it.song.podcastId }.toSet())
     }
     val followed = remember(feeds) { feeds.map { it.feedUrl }.toSet() }
-    val topChart = if (tab == PodcastTab.DISCOVER) fetch(Triple(regions, genre, refresh), online) { directory.top(regions, genre) } else null
+    val topChart = if (tab == PodcastTab.DISCOVER && regions.isNotEmpty()) fetch(Triple(regions, genre, refresh), online) { directory.top(regions, genre) } else null
     // A larger selection still gets a cross-region chart for every recommendation, but two shelves
     // keep the amount of network work small on old TVs.
-    val personal = if (tab == PodcastTab.DISCOVER && genre == 0) recommendations.take(if (regions.size > 2) 2 else 3).map { g ->
+    val personal = if (tab == PodcastTab.DISCOVER && genre == 0 && regions.isNotEmpty()) recommendations.take(if (regions.size > 2) 2 else 3).map { g ->
         androidx.compose.runtime.key(g) {
             g to fetch(Triple(regions, g, refresh), online) {
                 val found = directory.top(regions, g)
@@ -386,8 +423,8 @@ fun TvPodcastsPage(nav: TvNav) {
     val ytHome = if (tab == PodcastTab.DISCOVER) fetch(refresh, online) { c.ytm.podcastsHome() } else null
     val searchKey = query.trim() to regions
     val searching = tab == PodcastTab.SEARCH && query.trim().length >= 2
-    val publicShows = if (searching) fetch(searchKey, online, 400) { directory.searchShows(query, regions) } else null
-    val publicEpisodes = if (searching) fetch(searchKey, online, 400) { directory.searchEpisodes(query, regions) } else null
+    val publicShows = if (searching && regions.isNotEmpty()) fetch(searchKey, online, 400) { directory.searchShows(query, regions) } else null
+    val publicEpisodes = if (searching && regions.isNotEmpty()) fetch(searchKey, online, 400) { directory.searchEpisodes(query, regions) } else null
     val ytShows = if (searching) fetch(query, online, 400) { c.ytm.search(query.trim(), SearchFilter.PODCASTS).items.filterIsInstance<PodcastItem>() } else null
     val ytEpisodes = if (searching) fetch(query, online, 400) { c.ytm.search(query.trim(), SearchFilter.EPISODES).items.filterIsInstance<SongItem>().map { it.song } } else null
     LazyColumn(Modifier.fillMaxSize().testTag(TAG), contentPadding = PaddingValues(horizontal = 30.dp, vertical = 24.dp),
@@ -401,19 +438,9 @@ fun TvPodcastsPage(nav: TvNav) {
             }
         }
         if (tab != PodcastTab.LIBRARY) item("countries") {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Hint(pod("Podcast catalogue regions (choose 1–$MAX_TV_PODCAST_REGIONS)",
-                    "Regiony katalogu podcastów (wybierz od 1 do $MAX_TV_PODCAST_REGIONS)"))
-                Hint(pod("Results from all selected stores; region is not an exact language filter.",
-                    "Wyniki ze wszystkich wybranych katalogów; region nie jest ścisłym filtrem języka."))
-                LazyRow(Modifier.rememberedFocus(), contentPadding = PaddingValues(4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(tvPodcastCountries.toList(), key = { it.first }) { (id, name) ->
-                        val selectedRegion = id in regions
-                        TvButton((if (selectedRegion) "✓ " else "") + name, {
-                            regionSelection = toggleTvPodcastRegion(regions, id).joinToString(",")
-                        }, Modifier.tvItem("$TAG/country/$id"), primary = selectedRegion)
-                    }
-                }
+            TvPodcastCountrySelector(countrySelection, { updateCountries(countrySelection.toggle(it)) }) {
+                editingCountries = true
+                memory.opening("$sectionKey/countries")
             }
         }
         when (tab) {
@@ -426,10 +453,10 @@ fun TvPodcastsPage(nav: TvNav) {
                                 TvButton(pod(g.en, g.pl), { genre = g.id }, Modifier.tvItem("$TAG/genre/${g.id}"), primary = genre == g.id)
                             }
                         }
-                        TvButton(pod("Refresh discovery", "Odśwież odkrywanie"), { refresh++ }, Modifier.tvItem("$TAG/discover/refresh"))
+                        TvButton(pod("Refresh discovery", "Odśwież odkrywanie"), { directory.clearCharts(); refresh++ }, Modifier.tvItem("$TAG/discover/refresh"))
                     }
                 }
-                item("directory-heading") { Heading(pod("Public podcasts", "Podcasty publiczne") + " · " + regions.joinToString(" · ")) }
+                item("directory-heading") { Heading(pod("Public podcasts", "Podcasty publiczne") + podcastRegionSummary(regions)) }
                 topChart?.let { chart ->
                     val label = tvPodcastGenres.first { it.id == genre }
                     directoryShelf(pod(label.en, label.pl), "top", chart, ::chooseDirectory)

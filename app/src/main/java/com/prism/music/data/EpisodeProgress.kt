@@ -37,6 +37,7 @@ class EpisodeProgress(context: Context) {
     fun positionOf(id: String): Long = _inProgress.value.firstOrNull { it.song.id == id }?.positionMs ?: 0L
 
     /** Remembers [positionMs] into [song]; near the end, the episode is marked played instead. */
+    @Synchronized
     fun save(song: Song, positionMs: Long, durationMs: Long) {
         if (!song.isEpisode || positionMs < 0) return
         if (durationMs > 0 && positionMs >= durationMs - minOf(FINISHED_WITHIN_MS, durationMs / 10)) { markPlayed(song.id); return }
@@ -52,6 +53,7 @@ class EpisodeProgress(context: Context) {
         }
     }
 
+    @Synchronized
     fun markPlayed(id: String) {
         prefs.edit().remove(id).apply()
         playedPrefs.edit().putLong(id, System.currentTimeMillis()).apply()
@@ -59,15 +61,57 @@ class EpisodeProgress(context: Context) {
         _played.value = _played.value + id
     }
 
+    @Synchronized
     fun unmarkPlayed(id: String) {
         playedPrefs.edit().remove(id).apply()
         _played.value = _played.value - id
     }
 
     /** Takes an episode off "Continue listening" (it starts from the top next time). */
+    @Synchronized
     fun forget(id: String) {
         prefs.edit().remove(id).apply()
         _inProgress.value = _inProgress.value.filter { it.song.id != id }
+    }
+
+    /** Snapshot for the optional manual RSS sync; no network activity in the progress store. */
+    internal data class SyncEntry(val positionMs: Long, val durationMs: Long, val updatedAt: Long, val played: Boolean)
+
+    @Synchronized
+    internal fun syncSnapshot(): Map<String, SyncEntry> {
+        val snapshot = _inProgress.value.associate { it.song.id to SyncEntry(it.positionMs, it.durationMs, it.updatedAt, false) }.toMutableMap()
+        // Play marks are monotonic in the optional RSS sync.
+        for (id in _played.value) {
+            val at = playedPrefs.getLong(id, 0L)
+            if (at > 0) snapshot[id] = SyncEntry(0, 0, at, true)
+        }
+        return snapshot
+    }
+
+    /**
+     * Import only advancing remote progress. Never clear an existing play mark or evict another local
+     * entry just because another device has more in-progress episodes than Prism's resume shelf.
+     */
+    @Synchronized
+    internal fun mergeFromSync(song: Song, positionMs: Long, durationMs: Long, updatedAt: Long, finished: Boolean): Boolean {
+        if (!song.isEpisode || !song.isRss || durationMs <= 0 || positionMs !in 0..durationMs || updatedAt <= 0 ||
+            song.id in _played.value) return false
+        val prior = _inProgress.value.firstOrNull { it.song.id == song.id }
+        if (prior != null && prior.durationMs > 0 && kotlin.math.abs(durationMs - prior.durationMs) > 3_000) return false
+        if (finished) {
+            prefs.edit().remove(song.id).apply()
+            playedPrefs.edit().putLong(song.id, updatedAt).apply()
+            _inProgress.value = _inProgress.value.filterNot { it.song.id == song.id }
+            _played.value = _played.value + song.id
+            return true
+        }
+        if (positionMs < MIN_KEEP_MS || positionMs <= (prior?.positionMs ?: 0L) ||
+            (prior == null && _inProgress.value.size >= MAX_KEPT)) return false
+        val entry = Entry(song, positionMs, durationMs, updatedAt)
+        prefs.edit().putString(song.id, InnerTube.json.encodeToString(Entry.serializer(), entry)).apply()
+        _inProgress.value = (listOf(entry) + _inProgress.value.filterNot { it.song.id == song.id })
+            .sortedByDescending { it.updatedAt }
+        return true
     }
 
     private companion object {

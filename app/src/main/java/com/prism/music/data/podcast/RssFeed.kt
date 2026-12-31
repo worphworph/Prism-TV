@@ -35,6 +35,8 @@ data class ParsedItem(
     val publishedAt: Long?,
     val durationSec: Int,
     val image: String?,
+    val chaptersUrl: String? = null,
+    val transcriptUrl: String? = null,
 )
 
 /**
@@ -90,6 +92,8 @@ object RssFeed {
         var duration: String? = null
         var image: String? = null
         var link: String? = null
+        val chapters = ArrayList<String>(2)
+        val transcripts = ArrayList<String>(2)
         /** Link and declared type, in the feed's order: enclosures first, media:content after. */
         val enclosures = ArrayList<Pair<String, String?>>(1)
         val media = ArrayList<Pair<String, String?>>(1)
@@ -207,6 +211,12 @@ object RssFeed {
             "media:content" -> attr(p, "url")?.let { item.media += it to (attr(p, "type") ?: attr(p, "medium")?.let { m -> "$m/" }) }
             "itunes:image" -> attr(p, "href")?.let { item.image = item.image ?: it }
             "media:thumbnail" -> attr(p, "url")?.let { item.image = item.image ?: it }
+            "podcast:chapters" -> if (item.chapters.size < 8) attr(p, "url")?.let { item.chapters += it }
+            "podcast:transcript" -> {
+                val type = attr(p, "type").orEmpty().substringBefore(';').lowercase(Locale.ROOT)
+                if (item.transcripts.size < 8 && (type.isBlank() || type in setOf("application/json", "text/vtt", "application/x-subrip", "text/srt")))
+                    attr(p, "url")?.let { item.transcripts += it }
+            }
             "link", "atom:link" -> {
                 val href = attr(p, "href") ?: return
                 when (attr(p, "rel")?.lowercase(Locale.ROOT)) {
@@ -268,6 +278,8 @@ object RssFeed {
             publishedAt = dates.read(item.date),
             durationSec = durationOf(item.duration),
             image = RssGuard.link(item.image, base),
+            chaptersUrl = item.chapters.firstNotNullOfOrNull { RssGuard.link(it, base) },
+            transcriptUrl = item.transcripts.firstNotNullOfOrNull { RssGuard.link(it, base) },
         )
     }
 

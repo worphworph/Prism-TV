@@ -178,11 +178,14 @@ fun TvSettingsPlace(nav: TvNav) {
     val settings by c.settings.flow.collectAsState()
     val oledEnabled = rememberTvModuleEnabled(TV_OLED_MODULE)
     val podcastsEnabled = rememberTvModuleEnabled(TV_PODCASTS_MODULE)
+    val podcastListeningRows = if (podcastsEnabled) com.prism.music.ui.tv.podcasts.rememberTvPodcastListeningRows(c) else emptyList()
     val sing by TvSing.state.collectAsState()
     androidx.compose.runtime.LaunchedEffect(Unit) { TvSing.load(context) }
     var group by rememberSaveable { mutableIntStateOf(0) }
     var choosing by remember { mutableStateOf<Pair<String, List<TvAction>>?>(null) }
     var info by remember { mutableStateOf<TvSetting?>(null) }
+    var pickingPodcastSync by remember { mutableStateOf(false) }
+    var pickingPodcastCountries by remember { mutableStateOf(false) }
     var pickingLight by remember { mutableStateOf(false) }
     var pickingLyricsStyle by remember { mutableStateOf(false) }
     val say: (String) -> Unit = { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
@@ -275,12 +278,19 @@ fun TvSettingsPlace(nav: TvNav) {
                 TvSettingAction.Flip({ setTvModuleEnabled(context, TV_OLED_MODULE, it) }, oledEnabled),
             ),
         ) },
-        TvSettingGroup(tr(R.string.podcasts), PrismIcons.Podcasts, emptyList()) to { listOf(
-            TvSettingRow(
+        TvSettingGroup(tr(R.string.podcasts), PrismIcons.Podcasts, emptyList()) to { buildList {
+            add(TvSettingRow(
                 TvSetting(tr(R.string.prism_tv_podcasts_enabled), on = podcastsEnabled, info = tr(R.string.prism_tv_podcasts_info)),
                 TvSettingAction.Flip({ setTvModuleEnabled(context, TV_PODCASTS_MODULE, it) }, podcastsEnabled),
-            ),
-        ) },
+            ))
+            if (podcastsEnabled) {
+                add(TvSettingRow(TvSetting(com.prism.music.ui.tv.podcasts.pod("Catalogue countries", "Kraje katalogu")),
+                    TvSettingAction.Run { pickingPodcastCountries = true }))
+                addAll(podcastListeningRows)
+                add(TvSettingRow(TvSetting(tr(R.string.podcast_sync_title), info = tr(R.string.podcast_sync_summary)),
+                    TvSettingAction.Run { pickingPodcastSync = true }))
+            }
+        } },
         // #535: TV boxes have little room (8 GB); the caches can be emptied here, with OK on a confirmation.
         TvSettingGroup(tr(R.string.tv_storage), PrismIcons.Delete, emptyList()) to { listOf(
             TvSettingRow(
@@ -329,6 +339,14 @@ fun TvSettingsPlace(nav: TvNav) {
             BackHandler { choosing = null }
             TvPanelBox(LocalTvScreen.current + "/choice") {
                 TvActionPanel(title, options.map { o -> o.copy { o.onClick(); choosing = null } })
+            }
+        }
+        if (pickingPodcastSync) {
+            com.prism.music.ui.tv.podcasts.TvPodcastSyncPanel { pickingPodcastSync = false }
+        }
+        if (pickingPodcastCountries) {
+            TvPanelBox(LocalTvScreen.current + "/podcastcountries") {
+                com.prism.music.ui.tv.podcasts.TvPodcastCountrySettings { pickingPodcastCountries = false }
             }
         }
         if (pickingLight) {

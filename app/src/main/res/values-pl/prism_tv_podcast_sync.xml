@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="podcast_sync_title">Synchronizacja podcastów</string>
+    <string name="podcast_sync_summary">Ręczna synchronizacja subskrypcji RSS i postępu przez gPodder lub Nextcloud.</string>
+    <string name="podcast_sync_privacy">Synchronizuj teraz wysyła adresy kanałów RSS i postęp odsłuchu do wybranego serwera. Pierwsza synchronizacja scala biblioteki; kolejne udostępniają nowe subskrypcje i najdalszy postęp. Usunięcia, zerowanie postępu i aktualnie odtwarzane odcinki nie są synchronizowane. Nie obejmuje podcastów YouTube.</string>
+    <string name="podcast_sync_server">Adres serwera HTTPS</string>
+    <string name="podcast_sync_user">Nazwa użytkownika</string>
+    <string name="podcast_sync_device">Identyfikator urządzenia gPodder</string>
+    <string name="podcast_sync_gpodder_help">Na serwerze rejestrowane jest urządzenie Prism TV. Jeśli serwer używa grup synchronizacji, połącz urządzenie z pozostałymi w jego ustawieniach. Istniejące grupy nie są automatycznie zmieniane.</string>
+    <string name="podcast_sync_nextcloud_help">Podaj adres główny serwera Nextcloud z zainstalowaną aplikacją GPodder Sync. Użyj hasła aplikacji Nextcloud.</string>
+    <string name="podcast_sync_password">Hasło lub hasło aplikacji</string>
+    <string name="podcast_sync_password_saved">Hasło (zapisane bezpiecznie; puste zachowa dotychczasowe)</string>
+    <string name="podcast_sync_last">Ostatnia udana synchronizacja: %1$s</string>
+    <string name="podcast_sync_now">Synchronizuj teraz</string>
+    <string name="podcast_sync_running">Synchronizowanie…</string>
+    <string name="podcast_sync_disconnect">Rozłącz</string>
+    <string name="podcast_sync_close">Zamknij</string>
+    <string name="podcast_sync_disconnected">Połączenie usunięte. Wszystkie lokalne subskrypcje i postęp zachowane.</string>
+    <string name="podcast_sync_google_unavailable">Synchronizacja Dysku Google wymaga osobnego klienta OAuth zarejestrowanego dla tej wersji Prisma; logowanie YouTube nie daje dostępu do Dysku. Niedostępna w tej kompilacji.</string>
+    <string name="podcast_sync_offline">Wyłącz tryb offline przed synchronizacją.</string>
+    <string name="podcast_sync_invalid">Wprowadź poprawny adres HTTPS, nazwę użytkownika, identyfikator urządzenia (gPodder) i hasło.</string>
+    <string name="podcast_sync_secret_error">Nie udało się odblokować zapisanego hasła. Wprowadź hasło ponownie.</string>
+    <string name="podcast_sync_large">Serwer zwrócił za dużo danych dla telewizora. Nic nie usunięto.</string>
+    <string name="podcast_sync_response">Serwer nie zwrócił danych zgodnych z gPodder.</string>
+    <string name="podcast_sync_http">Serwer synchronizacji zwrócił HTTP %1$d. Sprawdź adres i dane logowania.</string>
+    <string name="podcast_sync_error">Synchronizacja nie zakończyła się. Możesz spróbować ponownie; nie usunięto subskrypcji ani postępu.</string>
+    <string name="podcast_sync_result">Subskrypcje RSS: pobrano %1$d, wysłano %2$d. Postęp: pobrano %3$d, wysłano %4$d. Niedostępne kanały: %5$d; niezmieniony postęp: %6$d.</string>
+</resources>

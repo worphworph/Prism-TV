@@ -35,6 +35,8 @@ data class RssEpisode(
     val publishedAt: Long? = null,
     val durationSec: Int = 0,
     val image: String? = null,
+    val chaptersUrl: String? = null,
+    val transcriptUrl: String? = null,
 )
 
 /** A show added by its feed: what the feed said last, and the marks that tell whether it has changed since. */
@@ -180,7 +182,7 @@ class RssPodcasts(private val dir: File, private val client: OkHttpClient) {
     }
 
     private fun episodes(showId: String, feed: ParsedFeed): List<RssEpisode> = feed.items
-        .map { i -> RssEpisode(episodeId(showId, i.key), i.title.orEmpty(), i.audioUrl, i.videoUrl, i.description, i.publishedAt, i.durationSec, i.image) }
+        .map { i -> RssEpisode(episodeId(showId, i.key), i.title.orEmpty(), i.audioUrl, i.videoUrl, i.description, i.publishedAt, i.durationSec, i.image, i.chaptersUrl, i.transcriptUrl) }
         .distinctBy { it.id }
         // Newest first whatever order the feed lists them in; undated ones keep their order, after those.
         .sortedByDescending { it.publishedAt ?: 0L }

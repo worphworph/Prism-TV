@@ -51,26 +51,6 @@ internal val tvPodcastGenres = listOf(
     TvPodcastGenre(1320, "Fiction", "Fikcja"),
     TvPodcastGenre(1314, "Religion", "Religia"),
 )
-internal val tvPodcastCountries = linkedMapOf("PL" to "Polska", "GB" to "United Kingdom", "US" to "United States",
-    "IE" to "Ireland", "DE" to "Deutschland", "FR" to "France", "IT" to "Italia", "ES" to "España",
-    "CA" to "Canada", "AU" to "Australia", "NL" to "Nederland", "SE" to "Sverige", "NO" to "Norge",
-    "CZ" to "Česko", "UA" to "Україна")
-
-/** Limits concurrency across Discover, recommendations and Search, even when all six stores are selected. */
-internal const val MAX_TV_PODCAST_REGIONS = 6
-internal fun tvPodcastRegions(stored: String?, legacy: String? = null, locale: String = "PL"): List<String> {
-    fun valid(s: String?) = s.orEmpty().split(',').map { it.trim().uppercase(Locale.ROOT) }
-        .filter { it in tvPodcastCountries }.distinct().take(MAX_TV_PODCAST_REGIONS)
-    return valid(stored).ifEmpty { valid(legacy) }.ifEmpty { valid(locale) }.ifEmpty { listOf("PL") }
-}
-internal fun toggleTvPodcastRegion(selected: List<String>, region: String): List<String> =
-    when {
-        region !in tvPodcastCountries -> selected
-        region in selected && selected.size > 1 -> selected - region
-        region in selected || selected.size >= MAX_TV_PODCAST_REGIONS -> selected
-        else -> selected + region
-    }
-
 internal data class TvRegionalResults<T>(val items: List<T>, val failedRegions: List<String> = emptyList())
 
 /** Round robin keeps the first store from drowning out the others. Duplicate feeds/episodes take one slot. */
@@ -88,6 +68,33 @@ internal fun <T, K> mergeTvPodcastRegions(rows: List<List<T>>, max: Int, key: (T
     return result
 }
 
+/** Short-lived, bounded metadata cache; never retain raw HTTP bodies or cache failures. */
+private class TvDirectoryCache<T>(private val capacity: Int, ttlMinutes: Long) {
+    private val ttl = TimeUnit.MINUTES.toNanos(ttlMinutes)
+    private data class Entry<T>(val at: Long, val items: List<T>)
+    private val entries = LinkedHashMap<String, Entry<T>>(capacity, 0.75f, true)
+    private var generation = 0L
+
+    suspend fun get(key: String, load: suspend () -> List<T>): List<T> {
+        val started = synchronized(this) {
+            val current = entries[key]
+            if (current != null && System.nanoTime() - current.at < ttl) return current.items
+            entries.remove(key)
+            generation
+        }
+        val items = load()
+        synchronized(this) {
+            if (started == generation) {
+                entries[key] = Entry(System.nanoTime(), items)
+                while (entries.size > capacity) entries.remove(entries.keys.first())
+            }
+        }
+        return items
+    }
+
+    @Synchronized fun clear() { generation++; entries.clear() }
+}
+
 private const val MAX_BODY_BYTES = 2L * 1024 * 1024
 
 /** Bounded, cancellable public Apple requests, sharing Prism's network configuration and connection pool. */
@@ -95,7 +102,11 @@ internal class TvPodcastDirectory(client: OkHttpClient) {
     private val requests = Semaphore(3)
     private val http = client.newBuilder().followRedirects(false).followSslRedirects(false)
         .callTimeout(18, TimeUnit.SECONDS).build()
-    private fun country(value: String) = value.uppercase(Locale.ROOT).takeIf { it in tvPodcastCountries } ?: "PL"
+    private fun country(value: String) = value.uppercase(Locale.ROOT).also { require(it in tvPodcastCountries) }
+    private val showCache = TvDirectoryCache<TvDirectoryShow>(24, 2)
+    private val episodeCache = TvDirectoryCache<TvDirectoryEpisode>(24, 2)
+    private val chartCache = TvDirectoryCache<TvDirectoryShow>(48, 5)
+    fun clearCharts() = chartCache.clear()
 
     private suspend fun get(url: okhttp3.HttpUrl): JSONObject = suspendCancellableCoroutine { continuation ->
         val call = http.newCall(Request.Builder().url(url).header("Accept", "application/json").build())
@@ -125,7 +136,7 @@ internal class TvPodcastDirectory(client: OkHttpClient) {
             .addQueryParameter("media", "podcast").addQueryParameter("entity", "podcast")
             .addQueryParameter("limit", "40").addQueryParameter("country", country(region))
             .addQueryParameter("term", q.trim().take(200)).build()
-        return parseShows(get(url))
+        return showCache.get(url.toString()) { parseShows(get(url)) }
     }
     suspend fun searchEpisodes(q: String, region: String): List<TvDirectoryEpisode> {
         if (q.trim().length < 2) return emptyList()
@@ -133,12 +144,12 @@ internal class TvPodcastDirectory(client: OkHttpClient) {
             .addQueryParameter("media", "podcast").addQueryParameter("entity", "podcastEpisode")
             .addQueryParameter("limit", "40").addQueryParameter("country", country(region))
             .addQueryParameter("term", q.trim().take(200)).build()
-        return parseEpisodes(get(url))
+        return episodeCache.get(url.toString()) { parseEpisodes(get(url)) }
     }
     private suspend fun <T, K> across(
         regions: List<String>, limit: Int, identify: (T) -> K, request: suspend (String) -> List<T>,
     ): TvRegionalResults<T> = coroutineScope {
-        val valid = tvPodcastRegions(regions.joinToString(","))
+        val valid = validTvPodcastCountries(regions)
         val gathered = valid.map { region ->
             async {
                 try {
@@ -151,7 +162,9 @@ internal class TvPodcastDirectory(client: OkHttpClient) {
             }
         }.awaitAll()
         val failed = gathered.filter { it.second == null }.map { it.first }
-        TvRegionalResults(mergeTvPodcastRegions(gathered.mapNotNull { it.second }, limit, identify), failed)
+        // Still a bounded result, but let every selected store contribute its first
+        // distinct item even when the selection is larger than the old 90-item shelf.
+        TvRegionalResults(mergeTvPodcastRegions(gathered.mapNotNull { it.second }, maxOf(limit, valid.size), identify), failed)
     }
 
     suspend fun searchShows(q: String, regions: List<String>): TvRegionalResults<TvDirectoryShow> =
@@ -168,13 +181,17 @@ internal class TvPodcastDirectory(client: OkHttpClient) {
         require(tvPodcastGenres.any { it.id == genre })
         val c = country(region).lowercase(Locale.ROOT)
         val suffix = if (genre == 0) "" else "genre=$genre/"
-        val chart = get("https://itunes.apple.com/$c/rss/toppodcasts/limit=${limit.coerceIn(1, 50)}/${suffix}json".toHttpUrl())
-        val ids = parseChart(chart)
-        if (ids.isEmpty()) return emptyList()
-        val url = "https://itunes.apple.com/lookup".toHttpUrl().newBuilder()
-            .addQueryParameter("country", c).addQueryParameter("id", ids.joinToString(",")).build()
-        val byId = parseShows(get(url)).associateBy { it.id }
-        return ids.mapNotNull(byId::get)
+        val chartUrl = "https://itunes.apple.com/$c/rss/toppodcasts/limit=${limit.coerceIn(1, 50)}/${suffix}json".toHttpUrl()
+        return chartCache.get(chartUrl.toString()) {
+            val ids = parseChart(get(chartUrl))
+            if (ids.isEmpty()) emptyList()
+            else {
+                val url = "https://itunes.apple.com/lookup".toHttpUrl().newBuilder()
+                    .addQueryParameter("country", c).addQueryParameter("id", ids.joinToString(",")).build()
+                val byId = parseShows(get(url)).associateBy { it.id }
+                ids.mapNotNull(byId::get)
+            }
+        }
     }
 
     companion object {

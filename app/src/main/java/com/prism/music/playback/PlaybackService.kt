@@ -221,6 +221,7 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
     @Volatile private var headLevel: LevelMeter? = null
     private var songLoudness: Float? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var tvPodcastSkip: com.prism.music.data.podcast.enhancements.PodcastSkipController? = null
 
     private val likeCommand = SessionCommand("prism.LIKE", Bundle.EMPTY)
     private val shuffleCommand = SessionCommand("prism.SHUFFLE", Bundle.EMPTY)
@@ -485,6 +486,23 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
         })
 
         effects.attach(player.audioSessionId)
+        if (c.isTv) {
+            tvPodcastSkip = com.prism.music.data.podcast.enhancements.PodcastSkipController(
+                c, player, scope, blocked = { partySpeed != null || c.cast.casting },
+                voiceChanged = { if (player.currentMediaItem?.toSong()?.isEpisode == true) applyNormalization() },
+            ).also { it.start() }
+            scope.launch {
+                c.cast.state.collect {
+                    tvPodcastSkip?.refresh()
+                    if (player.currentMediaItem?.toSong()?.isEpisode == true) applyNormalization()
+                }
+            }
+            scope.launch {
+                c.settings.flow.map { it.lossless }.distinctUntilChanged().drop(1).collect {
+                    if (player.currentMediaItem?.toSong()?.isEpisode == true) applyNormalization()
+                }
+            }
+        }
         // #519: the effects are made once the session has a track on it, never on an empty one (AudioEffects' note).
         player.addAnalyticsListener(object : AnalyticsListener {
             override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
@@ -494,6 +512,7 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
                 speedPlays = SpeedOutput.plays(audioTrackConfig.encoding, audioTrackConfig.offload, audioTrackConfig.tunneling)
                 if (!speedPlays && could) AudioDiagnostics.log("speed", "this output plays at 1× only (${AudioEffects.encodingName(audioTrackConfig.encoding)}): the picked speed and pitch wait")
                 if (speedPlays && !could) { restoreMusicSpeed(); if (!mixing()) applyPitch() }
+                if (speedPlays != could && trackedSong?.isEpisode == true) applyNormalization()
             }
         })
         scope.launch { effects.refused.collect { c.eqRefused.value = it } }
@@ -1082,6 +1101,8 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
         c.eqRefused.value = false
         // Left there, it kept this service and its player in memory for as long as Prism runs.
         if (c.onStreamResolved === streamResolved) c.onStreamResolved = null
+        tvPodcastSkip?.close()
+        tvPodcastSkip = null
         session.release()
         player.release()
         if (vocalsMade.isInitialized()) vocals.close()
@@ -1115,6 +1136,7 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
     internal var freshOrder = false
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        tvPodcastSkip?.refresh()
         // Song ↔ video and the like swap the item but it's still the same listen: the play time
         // keeps adding up, and nothing that starts a new song (history, lyrics, prefetch) runs again.
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && mediaItem != null &&
@@ -1317,7 +1339,7 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
             if (!::player.isInitialized) return
             // (No new blend starts in a session, [togetherNow]; one under way ends here, before the speed is set.)
             if (was == null && ::mix.isInitialized) mix.stopBlend(together = true)
-            if ((was == null) != (v == null)) { applyPitch(); applySkipSilence() }
+            if ((was == null) != (v == null)) { applyPitch(); applySkipSilence(); tvPodcastSkip?.refresh(); if (player.currentMediaItem?.toSong()?.isEpisode == true) applyNormalization() }
             val song = player.currentMediaItem?.toSong() ?: return
             val speed = speedFor(song)
             if (speed == 1f || speedPlays) player.setPlaybackSpeed(speed)
@@ -1484,6 +1506,7 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
+        tvPodcastSkip?.refresh()
         if (isPlaying) {
             setNotificationClosed(false); if (::mix.isInitialized) mix.wake()
             recordHeard()
@@ -1508,6 +1531,7 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
     }
 
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        tvPodcastSkip?.refresh()
         if (playWhenReady) carQuietPrepare = false
         // #216: the explicit song left current when none that may play came after it stays paused, whatever presses Play.
         if (!playWhenReady || c.queue.followingHost) return
@@ -1560,6 +1584,7 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
     private var stalledAt = 0L
 
     override fun onPlaybackStateChanged(playbackState: Int) {
+        tvPodcastSkip?.refresh()
         val now = SystemClock.elapsedRealtime()
         // The sitting's counts (1.8.7): a wait for data while playing, till it plays again or stops.
         if (playbackState == Player.STATE_BUFFERING && player.playWhenReady && startedLoading == null) AudioDiagnostics.session.bufferingStarted()
@@ -1630,6 +1655,7 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
      * did the moving (the remote, the notification, a car), the song there starts loading.
      */
     override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+        tvPodcastSkip?.discontinuity(newPosition, reason)
         // Told before the song's change: the place it left as it is now, also after songs above it were taken out.
         lastWindow = oldPosition.mediaItemIndex
         if (reason == Player.DISCONTINUITY_REASON_SEEK && player.playbackState == Player.STATE_IDLE && player.playerError != null) player.prepare()
@@ -2093,13 +2119,19 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
             val window = androidx.media3.common.Timeline.Window()
             (0 until timeline.windowCount).map { timeline.getWindow(it, window).mediaItem }
         }
-        return normalizationGain(song.id, c.loudness.getFloat(song.id, Float.NaN).takeIf { !it.isNaN() }, album)
+        return normalizationGain(song.id, c.loudness.getFloat(song.id, Float.NaN).takeIf { !it.isNaN() }, album) + tvPodcastVoiceGain(song)
+    }
+
+    /** Only episode PCM goes through the existing NormalizerProcessor's peak limiter with this optional gain. */
+    private fun tvPodcastVoiceGain(song: Song?): Float {
+        if (song?.isEpisode != true || !c.isTv || !speedPlays || c.settings.current.lossless || c.castingNow || partySpeed != null) return 0f
+        return com.prism.music.data.podcast.enhancements.PodcastEnhancementPrefs.voiceGain(c.app, song)
     }
 
     private fun applyNormalization() {
         val measured = trackedSong?.id?.let { c.mixTempo.loudness(it) }
         val yt = songLoudness
-        val gain = normalizationGain(trackedSong?.id, yt, albumLoudness())
+        val gain = normalizationGain(trackedSong?.id, yt, albumLoudness()) + tvPodcastVoiceGain(trackedSong)
         // Once the song is under way, a better figure eases in over two seconds, and a small one isn't worth a change
         // heard mid-song; before its sound starts, the right level is set at once.
         val underWay = player.isPlaying && player.currentPosition > 400

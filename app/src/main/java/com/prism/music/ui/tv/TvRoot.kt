@@ -191,7 +191,7 @@ fun TvRoot(link: kotlinx.coroutines.flow.MutableStateFlow<android.net.Uri?> = re
         // Over everything, when the room has gone quiet while music plays; nothing is drawn under it meanwhile (no
         // lyrics or progress moving unseen), and each page comes back as it was.
         CompositionLocalProvider(LocalTvFocusMemory provides memory) { AmbientHost(onTv = true) { Box(Modifier.fillMaxSize()) {
-            // The optional TV-only OLED mode never constructs the Aura on its four browsing screens.
+            // The optional TV-only OLED mode never constructs the Aura on its browsing screens.
             TvOledBackdrop(oledEnabled, visibleSection, top)
             // The side navigation stays put while the places change beside it (focus moves from it into the new place);
             // each place keeps its own scroll and focus.

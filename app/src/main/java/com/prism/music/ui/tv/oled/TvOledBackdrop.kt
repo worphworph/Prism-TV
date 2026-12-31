@@ -17,12 +17,11 @@ const val TAG_TV_OLED_BACKDROP = "tv_oled_backdrop"
 internal fun useTvOledBackdrop(enabled: Boolean, section: TvSection, page: TvRoute?): Boolean =
     enabled && page == null &&
         (section == TvSection.HOME || section == TvSection.SEARCH ||
-            section == TvSection.LIBRARY || section == TvSection.SETTINGS)
+            section == TvSection.LIBRARY || section == TvSection.SETTINGS || section == TvSection.PODCASTS)
 
 /**
- * Replace only the four top-level pages' background. Do not create a hidden
- * Aura when black is selected, since it may load/blur artwork. All overlays and
- * detail pages (including Now Playing, lyrics, video and Sing) keep the original.
+ * Replace the browsing pages' background, including the podcast module's own detail screens. Do not create a hidden
+ * Aura when black is selected, since it may load/blur artwork. All routes on the TV page stack (including Now Playing, lyrics, video and Sing) keep the original.
  */
 @Composable
 internal fun TvOledBackdrop(

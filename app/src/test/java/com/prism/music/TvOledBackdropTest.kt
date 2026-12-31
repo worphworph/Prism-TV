@@ -42,11 +42,11 @@ import org.robolectric.annotation.GraphicsMode
 class TvOledBackdropTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val context get() = RuntimeEnvironment.getApplication()
-    private val supported = setOf(TvSection.HOME, TvSection.SEARCH, TvSection.LIBRARY, TvSection.SETTINGS)
+    private val supported = setOf(TvSection.HOME, TvSection.SEARCH, TvSection.LIBRARY, TvSection.SETTINGS, TvSection.PODCASTS)
 
     @After fun reset() { setTvModuleEnabled(context, TV_OLED_MODULE, false) }
 
-    @Test fun scopeIsExactlyFourTopLevelPlaces() {
+    @Test fun scopeIsBrowsingPlacesIncludingPodcasts() {
         for (section in TvSection.entries) {
             assertFalse(useTvOledBackdrop(false, section, null))
             assertEquals(section in supported, useTvOledBackdrop(true, section, null))
