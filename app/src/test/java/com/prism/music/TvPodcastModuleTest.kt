@@ -16,6 +16,10 @@ import com.prism.music.data.podcast.RssEpisode
 import com.prism.music.data.podcast.TvPodcastDirectory
 import com.prism.music.data.podcast.matchTvPodcastEpisode
 import com.prism.music.data.podcast.tvPodcastPreferredGenres
+import com.prism.music.data.podcast.tvPodcastRegions
+import com.prism.music.data.podcast.toggleTvPodcastRegion
+import com.prism.music.data.podcast.mergeTvPodcastRegions
+import com.prism.music.data.podcast.MAX_TV_PODCAST_REGIONS
 import com.prism.music.data.prefs.AppSettings
 import com.prism.music.ui.theme.LocalContainer
 import com.prism.music.ui.tv.LocalTvFocusMemory
@@ -96,6 +100,51 @@ class TvPodcastModuleTest {
         assertEquals("pl", requests[1].queryParameter("country"))
         assertEquals("PL", requests[2].queryParameter("country"))
         assertEquals("gość", requests[2].queryParameter("term"))
+    }
+
+    @Test fun regionsMigrateAndRemainNonemptyWithBoundedSelection() {
+        assertEquals(listOf("GB"), tvPodcastRegions(null, "GB", "PL"))
+        assertEquals(listOf("PL", "GB", "US"), tvPodcastRegions("pl,GB,US,GB,no-such-store", "DE"))
+        assertEquals(listOf("DE"), tvPodcastRegions("", "invalid", "DE"))
+        assertEquals(listOf("PL"), toggleTvPodcastRegion(listOf("PL"), "PL"))
+        assertEquals(listOf("PL","GB"), toggleTvPodcastRegion(listOf("PL"), "GB"))
+        assertEquals(listOf("GB"), toggleTvPodcastRegion(listOf("PL","GB"), "PL"))
+        val six = tvPodcastRegions("PL,GB,US,DE,FR,IT,ES,CA")
+        assertEquals(MAX_TV_PODCAST_REGIONS, six.size)
+        assertEquals(six, toggleTvPodcastRegion(six, "AU"))
+    }
+
+    @Test fun regionalRoundRobinDoesNotDrownOtherStoresAndDeduplicates() {
+        assertEquals(listOf("A","B","C","X","D"), mergeTvPodcastRegions(listOf(listOf("A","X","D"), listOf("B","A"), listOf("C","X")), 5) { it })
+        assertEquals(listOf("A","B"), mergeTvPodcastRegions(listOf(listOf("A","C"), listOf("B","D")), 2) { it })
+    }
+
+    @Test fun searchesAllSelectedRegionsAndKeepsPartialResults() = runBlocking {
+        val requested = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val region = request.url.queryParameter("country")!!
+            requested += region
+            val episode = request.url.queryParameter("entity") == "podcastEpisode"
+            val common = if (episode)
+                """{"trackId":1,"trackName":"Common episode","feedUrl":"https://example.org/common"}"""
+                else """{"collectionId":1,"collectionName":"Common show","feedUrl":"https://example.org/common"}"""
+            val local = if (episode)
+                """{"trackId":2,"trackName":"$region episode","feedUrl":"https://example.org/$region"}"""
+                else """{"collectionId":2,"collectionName":"$region show","feedUrl":"https://example.org/$region"}"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(if (region == "DE") 503 else 200).message("fixture")
+                .body("""{"results":[$common,$local]}""".toResponseBody()).build()
+        }.build()
+        val directory = TvPodcastDirectory(client)
+        val shows = directory.searchShows("test", listOf("PL","GB","DE"))
+        assertEquals(listOf("Common show","PL show","GB show"), shows.items.map { it.title })
+        assertEquals(listOf("DE"), shows.failedRegions)
+        val episodes = directory.searchEpisodes("test", listOf("PL","GB","DE"))
+        assertEquals(listOf("Common episode","PL episode","GB episode"), episodes.items.map { it.title })
+        assertEquals(listOf("DE"), episodes.failedRegions)
+        assertEquals(setOf("PL","GB","DE"), requested.toSet())
+        assertEquals(6, requested.size)
     }
 
     @Test fun speedCyclesWithoutTouchingMusicSpeed() {
