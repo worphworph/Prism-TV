@@ -21,7 +21,8 @@ jobs:
           distribution: temurin
           java-version: '21'
       # Dependencies only. Never cache builds, signing material or test data.
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: gradle-dependencies
         with:
           path: |
             ~/.gradle/caches/modules-2
@@ -47,6 +48,14 @@ jobs:
             --tests '*EpisodeSearchTest' \
             --tests '*SettingsReachTest' \
             --tests '*TranslationsTest'
+      - name: Save Gradle dependencies after passing tests
+        if: steps.gradle-dependencies.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: ${{ steps.gradle-dependencies.outputs.cache-primary-key }}
       - name: Materialize stable signing keys only after tests
         env:
           PRISM_TV_SIGNING: ${{ secrets.PRISM_TV_SIGNING }}
@@ -72,7 +81,13 @@ jobs:
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
           "$APKSIGNER" verify --verbose --print-certs "$APK" > /tmp/prism-tv-apk-cert.txt
           cat /tmp/prism-tv-apk-cert.txt
-          grep -F 'Signer #1 certificate SHA-256 digest: 9ef5c5ebf50d664d17368c8c3502be9bc59e0c627cbef31b00d7f5ff8c9dffec' /tmp/prism-tv-apk-cert.txt
+          python - <<'PY'
+          import re,pathlib
+          raw=pathlib.Path('/tmp/prism-tv-apk-cert.txt').read_text()
+          fingerprints=set(re.findall(r'certificate SHA-256 digest:\s*([a-fA-F0-9]{64})', raw))
+          assert {v.lower() for v in fingerprints} == {'9ef5c5ebf50d664d17368c8c3502be9bc59e0c627cbef31b00d7f5ff8c9dffec'}, 'APK signing certificate mismatch'
+          assert 'Verified using v2 scheme (APK Signature Scheme v2): true' in raw, 'APK must verify on Android 11'
+          PY
           unzip -tq "$APK"
           python - <<'PY'
           import hashlib,json,os,pathlib
