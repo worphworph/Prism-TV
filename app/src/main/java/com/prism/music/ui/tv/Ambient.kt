@@ -111,6 +111,17 @@ fun keepScreenOn(
 ): Boolean =
     playing && (allowed || (onTv && (video || singing || keepPlayer)))
 
+/**
+ * The TV's dedicated podcast audio player never draws a video or owns a text-input hold.
+ * A stale media-video flag or a hold from a departing browse panel must not prevent
+ * its configured screen saver. Actual video, pairing and all other screens keep their guards.
+ */
+internal fun ambientVideoBlocking(videoMode: Boolean, podcastAudioPage: Boolean): Boolean =
+    videoMode && !podcastAudioPage
+
+internal fun ambientHoldBlocking(holds: Int, podcastAudioPage: Boolean): Boolean =
+    holds > 0 && !podcastAudioPage
+
 /** The slow drift that keeps the ambient screen burn-in safe: a few dp, one loop every several minutes. */
 fun ambientDrift(nowMs: Long): DpOffset {
     val t = nowMs / 1000.0
@@ -126,12 +137,14 @@ fun ambientDrift(nowMs: Long): DpOffset {
  * ambient screen shows (nothing moves unseen under it); they come back as they were.
  */
 @Composable
-fun AmbientHost(onTv: Boolean, content: (@Composable () -> Unit)? = null) {
+fun AmbientHost(onTv: Boolean, podcastAudioPage: Boolean = false, content: (@Composable () -> Unit)? = null) {
     val c = LocalContainer.current
     val context = LocalContext.current
     val settings by c.settings.flow.collectAsState()
     val playing by c.player.isPlaying.collectAsState()
-    val video by c.player.videoMode.collectAsState()
+    val videoMode by c.player.videoMode.collectAsState()
+    val podcastAudio = onTv && podcastAudioPage
+    val video = ambientVideoBlocking(videoMode, podcastAudio)
     val singing by c.sing.on.collectAsState()
     // A phone asks about charging only while desk mode is on (off, this costs nothing).
     val desk = !onTv && settings.tv.deskMode
@@ -158,12 +171,12 @@ fun AmbientHost(onTv: Boolean, content: (@Composable () -> Unit)? = null) {
         lifecycle.addObserver(o)
         onDispose { lifecycle.removeObserver(o) }
     }
-    LaunchedEffect(allowed, playing, settings.tv.ambientMinutes, input) {
+    LaunchedEffect(allowed, playing, settings.tv.ambientMinutes, input, podcastAudio) {
         if (!allowed || !playing) { shown = false; return@LaunchedEffect }
         while (true) {
             val here = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
-            if (here && Idle.holds == 0 && ambientDue(true, true, settings.tv.ambientMinutes, System.currentTimeMillis() - Idle.lastInput)) { shown = true; break }
-            if (!here || Idle.holds > 0) Idle.reset()
+            if (here && !ambientHoldBlocking(Idle.holds, podcastAudio) && ambientDue(true, true, settings.tv.ambientMinutes, System.currentTimeMillis() - Idle.lastInput)) { shown = true; break }
+            if (!here || ambientHoldBlocking(Idle.holds, podcastAudio)) Idle.reset()
             delay(CHECK_MS)
         }
     }
