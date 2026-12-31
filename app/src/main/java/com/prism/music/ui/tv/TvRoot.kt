@@ -39,6 +39,9 @@ import androidx.tv.material3.Text
 import com.prism.music.R
 import com.prism.music.data.model.BrowseItem
 import com.prism.music.tr
+import com.prism.music.ui.tv.modules.rememberTvModuleEnabled
+import com.prism.music.ui.tv.oled.TV_OLED_MODULE
+import com.prism.music.ui.tv.oled.TvOledBackdrop
 import com.prism.music.ui.theme.PrismIcons
 import kotlinx.coroutines.launch
 
@@ -140,6 +143,7 @@ fun TvRoot(link: kotlinx.coroutines.flow.MutableStateFlow<android.net.Uri?> = re
         }
         val holder = rememberSaveableStateHolder()
         val top = stack.lastOrNull()
+        val oledEnabled = rememberTvModuleEnabled(TV_OLED_MODULE)
         val pick: (TvSection) -> Unit = { section = it; memory.opening("section:${it.name}") }
         // The song only (not its progress, which moves twice a second): the shell redraws when it changes, not as it plays.
         val playingNow by c.player.currentSong.collectAsState()
@@ -168,8 +172,8 @@ fun TvRoot(link: kotlinx.coroutines.flow.MutableStateFlow<android.net.Uri?> = re
         // Over everything, when the room has gone quiet while music plays; nothing is drawn under it meanwhile (no
         // lyrics or progress moving unseen), and each page comes back as it was.
         CompositionLocalProvider(LocalTvFocusMemory provides memory) { AmbientHost(onTv = true) { Box(Modifier.fillMaxSize()) {
-            // Prism's Aura behind every place and page: the frost of what's playing (or played last).
-            TvAura()
+            // The optional TV-only OLED mode never constructs the Aura on its four browsing screens.
+            TvOledBackdrop(oledEnabled, section, top)
             // The side navigation stays put while the places change beside it (focus moves from it into the new place);
             // each place keeps its own scroll and focus.
             if (top == null) TvNavFrame(section, pick, focusNav = false, now = playingNow?.let { it.title to it.thumbnail }, onNowPlaying = { nav.go(TvRoute.Player) }) {

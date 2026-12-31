@@ -25,6 +25,9 @@ import com.prism.music.R
 import com.prism.music.data.prefs.AudioQuality
 import com.prism.music.tr
 import com.prism.music.trp
+import com.prism.music.ui.tv.modules.rememberTvModuleEnabled
+import com.prism.music.ui.tv.modules.setTvModuleEnabled
+import com.prism.music.ui.tv.oled.TV_OLED_MODULE
 import com.prism.music.ui.theme.LocalContainer
 import com.prism.music.ui.theme.PrismIcons
 import kotlinx.coroutines.launch
@@ -173,6 +176,7 @@ fun TvSettingsPlace(nav: TvNav) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by c.settings.flow.collectAsState()
+    val oledEnabled = rememberTvModuleEnabled(TV_OLED_MODULE)
     val sing by TvSing.state.collectAsState()
     androidx.compose.runtime.LaunchedEffect(Unit) { TvSing.load(context) }
     var group by rememberSaveable { mutableIntStateOf(0) }
@@ -265,6 +269,10 @@ fun TvSettingsPlace(nav: TvNav) {
         // The highlights' light: Spectrum or White light (monochrome), the phone's own Color setting.
         TvSettingGroup(tr(R.string.colors), PrismIcons.Palette, emptyList()) to { listOf(
             TvSettingRow(TvSetting(tr(R.string.colors), settings.lightStyle.label), TvSettingAction.Run { pickingLight = true }),
+            TvSettingRow(
+                TvSetting(tr(R.string.prism_tv_oled_mode), on = oledEnabled, info = tr(R.string.prism_tv_oled_info)),
+                TvSettingAction.Flip({ setTvModuleEnabled(context, TV_OLED_MODULE, it) }, oledEnabled),
+            ),
         ) },
         // #535: TV boxes have little room (8 GB); the caches can be emptied here, with OK on a confirmation.
         TvSettingGroup(tr(R.string.tv_storage), PrismIcons.Delete, emptyList()) to { listOf(

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="prism_tv_oled_mode">Tryb OLED</string>
+    <string name="prism_tv_oled_info">Całkowicie czarne tło na ekranach Główny, Szukaj, Biblioteka i Ustawienia. Wygląd odtwarzacza pozostaje bez zmian.</string>
+</resources>
