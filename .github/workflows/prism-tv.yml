@@ -29,8 +29,10 @@ jobs:
           key: prism-tv-gradle-deps-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             prism-tv-gradle-deps-${{ runner.os }}-
-      - name: Android SDK
-        run: sdkmanager "platforms;android-37"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools platforms;android-37"
       - name: Test TV modules and existing podcast/navigation behavior
         run: |
           ./gradlew --no-build-cache --no-daemon :app:testDebugUnitTest \
